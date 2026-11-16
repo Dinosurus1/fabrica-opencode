@@ -6,9 +6,17 @@
  * También puede volcar stdout completo a un archivo privado: así un escáner
  * puede entregar un JSON grande al parser sin pasar por la captura resumida.
  *
- * Qué accede: lanza procesos hijos con el shell del usuario, en el directorio
- * indicado, y escribe el archivo de salida que se le indique. Por eso las tools
- * que lo usan deben llamar antes a `ctx.permission.assert` con la acción `shell`.
+ * Dos caminos explícitos:
+ *  - `runArgv(ejecutable, args)` lanza sin shell: los argumentos llegan literales
+ *    al proceso y no se interpretan comillas, espacios ni metacaracteres.
+ *  - `runCommand(comando)` conserva el shell para comandos configurados por el
+ *    humano (scripts de npm, validadores) que pueden necesitar tuberías.
+ *
+ * Qué accede: lanza procesos hijos, en el directorio indicado, y escribe el
+ * archivo de salida que se le indique. Las tools que ejecutan comandos de
+ * perfil deben llamar antes a `ctx.permission.assert` con la acción `shell`;
+ * las lecturas internas con `runArgv` (git, doctor) no reciben entrada del
+ * modelo y no requieren esa aprobación.
  */
 
 import { spawn } from "node:child_process";
@@ -25,6 +33,10 @@ export interface CommandResult {
   /** Archivo donde se volcó stdout completo, si se pidió. */
   stdoutFile: string | null;
   timedOut: boolean;
+  /** `true` si la ejecución se canceló mediante `signal`. */
+  cancelled: boolean;
+  /** `true` si la captura en memoria se recortó por `maxCaptureBytes`. */
+  captureTruncated: boolean;
   error: string | null;
   durationMs: number;
 }
@@ -40,16 +52,27 @@ export interface RunCommandOptions {
   maxStdoutBytes?: number;
   /** Tope de la captura en memoria (stdout y stderr por separado). */
   maxCaptureBytes?: number;
+  /** Cancela el proceso (SIGKILL al grupo) y resuelve con `cancelled: true`. */
+  signal?: AbortSignal;
 }
+
+export type RunArgvOptions = RunCommandOptions;
 
 export const MAX_CAPTURE = 64 * 1024;
 export const MAX_STDOUT_FILE = 64 * 1024 * 1024;
 
-function appendCapped(current: string, chunk: Buffer, max: number): string {
-  if (current.length >= max) return current;
+function appendCapped(
+  current: string,
+  chunk: Buffer,
+  max: number,
+): { text: string; truncated: boolean } {
+  if (current.length >= max) return { text: current, truncated: true };
   const next = current + chunk.toString("utf8");
-  if (next.length <= max) return next;
-  return `${next.slice(0, max / 2)}\n…[salida recortada]…\n${next.slice(-max / 2)}`;
+  if (next.length <= max) return { text: next, truncated: false };
+  return {
+    text: `${next.slice(0, max / 2)}\n…[salida recortada]…\n${next.slice(-max / 2)}`,
+    truncated: true,
+  };
 }
 
 export function stripAnsi(text: string): string {
@@ -82,17 +105,69 @@ export function shellQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
-export function runCommand(
+const SAFE_ARG = /^[A-Za-z0-9_@%+=:,./-]+$/;
+
+/**
+ * Representación legible y sin ambigüedad de un argv para auditoría y permisos.
+ * No se ejecuta: solo se guarda en `resources` y en la evidencia.
+ */
+export function displayArgv(argv: readonly string[]): string {
+  if (!Array.isArray(argv)) return String(argv);
+  return argv
+    .map((arg) => {
+      const text = typeof arg === "string" ? arg : String(arg);
+      return text && SAFE_ARG.test(text) ? text : shellQuote(text);
+    })
+    .join(" ");
+}
+
+interface SpawnPlan {
+  /** Etiqueta estable para auditoría; nunca se ejecuta con shell. */
+  command: string;
+  file: string;
+  args: string[];
+  shell: boolean;
+}
+
+function emptyResult(
   command: string,
+  stdoutFile: string | null,
+  started: number,
+  error: string,
+  cancelled = false,
+): CommandResult {
+  return {
+    command,
+    exitCode: null,
+    signal: null,
+    stdout: "",
+    stderr: "",
+    stdoutBytes: 0,
+    stdoutFile,
+    timedOut: false,
+    cancelled,
+    captureTruncated: false,
+    error,
+    durationMs: Date.now() - started,
+  };
+}
+
+function spawnPlan(
+  plan: SpawnPlan,
   cwd: string,
   timeoutMs: number,
-  options: RunCommandOptions = {},
+  options: RunCommandOptions,
 ): Promise<CommandResult> {
   return new Promise((resolve) => {
     const started = Date.now();
     const maxCapture = options.maxCaptureBytes ?? MAX_CAPTURE;
     const maxFileBytes = options.maxStdoutBytes ?? MAX_STDOUT_FILE;
     const stdoutFile = options.stdoutFile ?? null;
+
+    if (options.signal?.aborted) {
+      resolve(emptyResult(plan.command, stdoutFile, started, "comando cancelado", true));
+      return;
+    }
 
     // El archivo se crea antes de lanzar el proceso, con `wx`: si ya existe, no
     // se sobrescribe y el comando ni siquiera se ejecuta.
@@ -110,35 +185,58 @@ export function runCommand(
             // El descriptor ya estaba cerrado.
           }
         }
-        resolve({
-          command,
-          exitCode: null,
-          signal: null,
-          stdout: "",
-          stderr: "",
-          stdoutBytes: 0,
-          stdoutFile,
-          timedOut: false,
-          error: `no se pudo crear el archivo de resultados: ${error instanceof Error ? error.message : String(error)}`,
-          durationMs: Date.now() - started,
-        });
+        resolve(
+          emptyResult(
+            plan.command,
+            stdoutFile,
+            started,
+            `no se pudo crear el archivo de resultados: ${error instanceof Error ? error.message : String(error)}`,
+          ),
+        );
         return;
       }
     }
 
-    const child = spawn(command, {
-      cwd,
-      shell: true,
-      env: process.env,
-      detached: process.platform !== "win32",
-    });
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = plan.shell
+        // Excepción revisada: solo comandos de perfil que configura y aprueba un
+        // humano (`permission.assert`); el camino sin shell es `runArgv`. Ver
+        // SECURITY.md, «Ejecución de comandos».
+        // nosemgrep: javascript.lang.security.audit.spawn-shell-true.spawn-shell-true
+        ? spawn(plan.file, {
+            cwd,
+            shell: true,
+            env: process.env,
+            detached: process.platform !== "win32",
+          })
+        : spawn(plan.file, plan.args, {
+            cwd,
+            shell: false,
+            env: process.env,
+            detached: process.platform !== "win32",
+          });
+    } catch (error) {
+      fileStream?.destroy();
+      resolve(
+        emptyResult(
+          plan.command,
+          stdoutFile,
+          started,
+          `no se pudo lanzar el proceso: ${error instanceof Error ? error.message : String(error)}`,
+        ),
+      );
+      return;
+    }
 
     let stdout = "";
     let stderr = "";
     let stdoutBytes = 0;
     let settled = false;
     let timedOut = false;
+    let cancelled = false;
     let overflowed = false;
+    let captureTruncated = false;
     let streamError: string | null = null;
 
     const killChild = () => {
@@ -153,6 +251,14 @@ export function runCommand(
         }
       }
     };
+
+    const onAbort = () => {
+      cancelled = true;
+      killChild();
+    };
+    options.signal?.addEventListener("abort", onAbort, { once: true });
+    // El abort puede llegar entre el chequeo inicial y el alta del listener.
+    if (options.signal?.aborted) onAbort();
 
     fileStream?.on("error", (error) => {
       streamError = `no se pudo escribir el resultado: ${error.message}`;
@@ -171,10 +277,14 @@ export function runCommand(
         fileStream.write(chunk);
         return;
       }
-      stdout = appendCapped(stdout, chunk, maxCapture);
+      const appended = appendCapped(stdout, chunk, maxCapture);
+      stdout = appended.text;
+      if (appended.truncated) captureTruncated = true;
     });
     child.stderr?.on("data", (chunk: Buffer) => {
-      stderr = appendCapped(stderr, chunk, maxCapture);
+      const appended = appendCapped(stderr, chunk, maxCapture);
+      stderr = appended.text;
+      if (appended.truncated) captureTruncated = true;
     });
 
     const timer = setTimeout(() => {
@@ -195,14 +305,16 @@ export function runCommand(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      options.signal?.removeEventListener("abort", onAbort);
       await closeStream();
       let finalError = error;
       if (!finalError && streamError) finalError = streamError;
+      if (!finalError && cancelled) finalError = "comando cancelado";
       if (!finalError && overflowed) {
         finalError = `la salida del comando supera el límite de ${maxFileBytes} bytes`;
       }
       resolve({
-        command,
+        command: plan.command,
         exitCode,
         signal,
         stdout,
@@ -210,6 +322,8 @@ export function runCommand(
         stdoutBytes,
         stdoutFile,
         timedOut,
+        cancelled,
+        captureTruncated,
         error: finalError,
         durationMs: Date.now() - started,
       });
@@ -218,4 +332,49 @@ export function runCommand(
     child.on("error", (error) => void finish(null, null, error.message));
     child.on("close", (code, signal) => void finish(code, signal, null));
   });
+}
+
+/**
+ * Ejecuta un comando a través del shell. Se conserva para comandos que el
+ * humano configura como cadena (scripts con tuberías, `&&`, variables). Todo lo
+ * interpolado por la fábrica debe pasar por `shellQuote`.
+ */
+export function runCommand(
+  command: string,
+  cwd: string,
+  timeoutMs: number,
+  options: RunCommandOptions = {},
+): Promise<CommandResult> {
+  return spawnPlan(
+    { command, file: command, args: [], shell: true },
+    cwd,
+    timeoutMs,
+    options,
+  );
+}
+
+/**
+ * Ejecuta un ejecutable con argumentos literales, sin shell. Los espacios,
+ * comillas y metacaracteres de cada argumento no se reinterpretan.
+ */
+export function runArgv(
+  argv: readonly string[],
+  cwd: string,
+  timeoutMs: number,
+  options: RunArgvOptions = {},
+): Promise<CommandResult> {
+  const label = displayArgv(argv);
+  const started = Date.now();
+  if (!Array.isArray(argv) || argv.length === 0) {
+    return Promise.resolve(emptyResult(label, options.stdoutFile ?? null, started, "se requiere un ejecutable"));
+  }
+  for (const arg of argv) {
+    if (typeof arg !== "string" || arg.includes("\u0000")) {
+      return Promise.resolve(
+        emptyResult(label, options.stdoutFile ?? null, started, "cada argumento debe ser texto sin NUL"),
+      );
+    }
+  }
+  const [file, ...args] = argv;
+  return spawnPlan({ command: label, file: file!, args, shell: false }, cwd, timeoutMs, options);
 }

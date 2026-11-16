@@ -12,7 +12,7 @@ import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { runCommand } from "./exec.js";
+import { runArgv, runCommand } from "./exec.js";
 
 async function workspace(): Promise<string> {
   return mkdtemp(join(tmpdir(), "factory-exec-test-"));
@@ -107,19 +107,111 @@ test("la captura en memoria sigue acotada y marcada cuando no hay archivo", asyn
     });
     assert.ok(result.stdout.length < 4_096);
     assert.ok(result.stdout.includes("salida recortada"));
+    assert.equal(result.captureTruncated, true, "el recorte de captura se reporta a la compuerta");
     assert.equal(result.stdoutFile, null);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
 });
 
-test("no deja archivos a medias si el comando no existe", async () => {
+test("crea el archivo vacío si el comando no existe y el consumidor lo trata como fallo", async () => {
   const dir = await workspace();
   try {
     const file = join(dir, "result.json");
     const result = await runCommand("definitely-not-a-command-factory-test", dir, 5_000, { stdoutFile: file });
     assert.notEqual(result.exitCode, 0);
     assert.equal(existsSync(file), true, "el archivo vacío se crea y el consumidor lo trata como fallo");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("runArgv entrega espacios, comillas y metacaracteres como argumentos literales", async () => {
+  const dir = await workspace();
+  try {
+    const args = ["espacio con espacios", "comilla' simple", 'comilla " doble', "$(touch pwned)", "; touch pwned", "a&b|c>d"];
+    const result = await runArgv(
+      ["node", "-e", "process.stdout.write(process.argv.slice(1).join('|'))", ...args],
+      dir,
+      20_000,
+    );
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.error, null);
+    assert.equal(result.stdout, args.join("|"), "cada argumento llega tal cual, sin reinterpretarse");
+    assert.equal(existsSync(join(dir, "pwned")), false, "la inyección no se ejecuta");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("runArgv no usa shell: un comando inexistente falla sin ejecutar nada", async () => {
+  const dir = await workspace();
+  try {
+    const result = await runArgv(["definitely-not-a-command-factory-test", "--flag"], dir, 5_000);
+    assert.notEqual(result.exitCode, 0);
+    assert.ok(result.error, "spawn devuelve un error de ejecución");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("runArgv propaga el código de salida y el timeout", async () => {
+  const dir = await workspace();
+  try {
+    const failed = await runArgv(["node", "-e", "process.exit(7)"], dir, 20_000);
+    assert.equal(failed.exitCode, 7);
+    assert.equal(failed.timedOut, false);
+    const timedOut = await runArgv(["node", "-e", "setTimeout(() => {}, 10000)"], dir, 300);
+    assert.equal(timedOut.timedOut, true);
+    assert.equal(timedOut.exitCode, null);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("runArgv se cancela con AbortSignal y mata el proceso", async () => {
+  const dir = await workspace();
+  try {
+    const controller = new AbortController();
+    const started = Date.now();
+    const pending = runArgv(["node", "-e", "setTimeout(() => {}, 10000)"], dir, 30_000, {
+      signal: controller.signal,
+    });
+    setTimeout(() => controller.abort(), 200);
+    const result = await pending;
+    assert.equal(result.cancelled, true);
+    assert.equal(result.timedOut, false);
+    assert.match(String(result.error), /cancelado/);
+    assert.ok(Date.now() - started < 5_000, "abortar no espera al timeout");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("runArgv rechaza un argv vacío o con NUL antes de lanzar nada", async () => {
+  const dir = await workspace();
+  try {
+    const empty = await runArgv([], dir, 5_000);
+    assert.match(String(empty.error), /ejecutable/);
+    const nul = await runArgv(["node", "-e", "process.stdout.write('x')", "a\u0000b"], dir, 5_000);
+    assert.match(String(nul.error), /NUL/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("runArgv no lanza nada si la señal ya está cancelada", async () => {
+  const dir = await workspace();
+  try {
+    const controller = new AbortController();
+    controller.abort();
+    const file = join(dir, "result.json");
+    const result = await runArgv(["node", "-e", "process.stdout.write('x')"], dir, 5_000, {
+      signal: controller.signal,
+      stdoutFile: file,
+    });
+    assert.equal(result.cancelled, true);
+    assert.equal(existsSync(file), false, "no se crea el archivo de resultados");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
