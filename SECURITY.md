@@ -105,9 +105,32 @@ skills propias `factory-*`.
 - La importación no instala dependencias. `docs/skills-import.md` lista las que
   cada skill declara.
 
+## Reportar una vulnerabilidad
+
+Este repositorio es público y no tiene un programa de recompensas. Si encuentras
+un fallo de seguridad:
+
+1. **No abras un issue público.** Un issue con pasos de explotación deja a
+   cualquiera expuesto mientras se corrige.
+2. Usa el reporte privado de vulnerabilidades de GitHub (*Security → Report a
+   vulnerability*) en
+   <https://github.com/Dinosurus1/fabrica-opencode/security/advisories/new>. Si
+   no está disponible, escribe en privado al mantenedor desde su perfil:
+   <https://github.com/Dinosurus1>.
+3. Incluye: componente afectado (`tools/factory`, `plugins/factory`, `ui/`,
+   `agents/`, `skills/`, `scripts/`), impacto, pasos para reproducirlo y, si
+   puedes, una mitigación.
+
+No hay plazos garantizados de respuesta ni compensación económica. Se agradece
+la divulgación coordinada: se avisa cuando hay una corrección o una decisión
+documentada.
+
 ## Antes de hacer público
 
-1. Decidir licencia del repositorio.
+Estado a 2026-11-16: el repositorio ya es público y la licencia es MIT.
+
+1. Licencia: decidida (MIT en `LICENSE`); los créditos opcionales se movieron a
+   `README.md` para no mezclarlos con el texto de la licencia.
 2. Revisar la plantilla `opencode.example.json` y decidir si se publica tal cual
    o con los MCP de ROCm eliminados.
 3. Confirmar que `service.json`, `secrets/` y los packs siguen fuera del índice.
