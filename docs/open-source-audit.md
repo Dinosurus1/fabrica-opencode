@@ -28,15 +28,15 @@ barrera** y de **verificación ausente**:
 |---|---|---|
 | P0 | El archivo `LICENSE` mezclaba los créditos opcionales con el texto MIT | **Corregido** |
 | P1 | `run_gates({mode:"baseline"})` rearma la línea base sin confirmación y desactiva bloqueantes | **Corregido** |
-| P1 | Cero pruebas en `tools/factory/` (32 archivos) y en `plugins/factory/` | **Parcial**: 34 pruebas nuevas |
+| P1 | Cero pruebas en `tools/factory/` (32 archivos) y en `plugins/factory/` | **Parcial**: 46 pruebas nuevas |
 | P1 | Sin CI: ninguna compuerta se ejecuta en el servidor | **Corregido** |
 | P1 | El perfil del proyecto era de un proyecto sintético y su comando de test era inválido | **Corregido** |
 | P1 | Desinstalación y migraciones documentadas solo en parte | **Documentado**; falta decidir si 010 entra en el runner |
 | P1 | La compuerta de seguridad no podía llegar a `pass`: el JSON de Trivy se cortaba a 64 KB | **Corregido** |
 | P2 | Sin lint configurado: la compuerta `lint` quedaba `skipped` | **Corregido** (Biome) |
 | P2 | Semgrep no instalado: `security` quedaba en `error` | **Corregido**: instalado con `uv` y ejecutado |
-| P2 | El escaneo no separaba código publicable de archivos locales | **Implementado**; activar `report` requiere aprobación |
-| P2 | Semgrep marca `spawn-shell-true` (alto) en `exec.ts` | **Pendiente de decisión** (excepción revisada o refactor) |
+| P2 | El escaneo no separaba código publicable de archivos locales | **Implementado y activado** (`report`) con aprobación humana |
+| P2 | Semgrep marca `spawn-shell-true` (alto) en `exec.ts` | **Corregido**: migración a `runArgv` y excepción puntual revisada para `runCommand` |
 | P2 | 12 hallazgos de refuerzo (waivers, permisos de revisores, RPC, rutas, dependencias, recorte) | Pendiente |
 | P3 | 7 mejoras de portabilidad, higiene y documentación | Parcial |
 
@@ -44,7 +44,9 @@ La licencia, los textos de comunidad y la experiencia de instalación se
 corrigieron en la primera fase. En la segunda (2026-11-16) se corrigieron
 P1-1, P1-3 y P1-6 con pruebas y CI; P1-2 queda parcialmente cubierto. En la
 tercera se añadió lint reproducible, se clasificaron los hallazgos de los
-escáneres y se reforzó la superficie de la línea base.
+escáneres y se reforzó la superficie de la línea base. En la quinta se migró la
+ejecución de comandos a `runArgv` sin shell, se cerró el recorte de P2-12 y se
+activó `report` con aprobación humana.
 
 ## P0 — Licencia
 
@@ -344,12 +346,16 @@ el `PATH` del servicio: `security.ts` ahora busca también en `~/.local/bin` y
 `security-path.test.ts` (3 casos).
 
 **Resultado real**: Semgrep ejecuta los 10 packs + `rules/semgrep.yml` en ~20 s
-y devuelve 5 hallazgos: 1 alto y 4 medios. El alto es
-`spawn-shell-true` en `tools/factory/exec.ts:129`; los medios son 3
-`detect-non-literal-regexp` (patrones escapados o del servidor local) y 1
-`raw-html-format` sobre JSX. Triaje detallado en `SECURITY.md`. **El alto no se
-ha suprimido**: es un riesgo de diseño que requiere decisión del mantenedor
-(excepción revisada o refactor de `runCommand` a argv).
+y devuelve 4 hallazgos medios (`detect-non-literal-regexp` en `paths.ts`,
+`handoff.ts` y `Forms.tsx`, y `raw-html-format` sobre JSX en `Memory.tsx`).
+Triaje detallado en `SECURITY.md`.
+
+**Alto `spawn-shell-true` (resuelto en la quinta entrega)**: se migraron git,
+los escáneres, las compuertas internas y el doctor a `runArgv` (sin shell).
+`runCommand` conserva `shell: true` solo para comandos que configura un humano
+(`run_gates`, `run_checks`) y la cadena interna de `php -l`. Tras revisar los
+puntos de entrada se añadió **una** excepción `nosemgrep` en esa línea, con
+riesgo residual documentado en `SECURITY.md`; no se desactivó ninguna regla.
 
 ### P2-8 · Sin versionado ni changelog
 
@@ -395,13 +401,13 @@ como publicable: bloquea de más, nunca de menos.
   listan por archivo y regla en la evidencia, sin contenido.
 
 Cambiarla exige `confirmed: true` y el permiso humano `factory.scan_scope`; sin
-él, el perfil no se modifica. **No se ha activado**: requiere autorización
-explícita del mantenedor. Pruebas: `scan-scope.test.ts` (7 casos).
+él, el perfil no se modifica. **Activada en este proyecto el 2026-11-16** con
+aprobación humana explícita; el valor por defecto global sigue siendo `block`.
+Pruebas: `scan-scope.test.ts` (7 casos).
 
-**Efecto de activar `report` hoy** (27 hallazgos: 12 publicables, 15 locales):
-los 15 locales dejarían de bloquear, pero queda **1 alto publicable**
-(`spawn-shell-true`) que seguiría bloqueando. `report` no basta para cerrar la
-tarea; el alto necesita decisión.
+**Efecto real** (27 hallazgos: 12 publicables, 15 locales): los 15 locales
+dejan de bloquear y siguen visibles; los 12 publicables son medios y no
+bloquean por severidad. El alto de `runCommand` quedó en la excepción revisada.
 
 ### P2-11 · Sin lint configurado (corregido)
 
@@ -442,19 +448,31 @@ aprobar una baseline.
 - Los 13 avisos de hooks son los únicos con impacto potencial en React; el
   resto (claves de lista) no cambia el comportamiento observable.
 
-### P2-12 · Recorte de hallazgos en compuertas no-security (preexistente)
+### P2-12 · Recorte de hallazgos en compuertas no-security (corregido)
 
-**Evidencia**: `checks.ts:175` y `mapExtracted` (`gates.ts:200`) recortan a 20
-los hallazgos de las compuertas shell, y esas compuertas no tienen
-`blockingCount`. Con una baseline aprobada, `debtOnly` se calcula sobre ese
-recorte: un fallo **nuevo** más allá de los 20 podría quedar enmascarado. Es el
-mismo patrón que se cerró en `security` con `blockingCount`, pero preexistente y
-en otras compuertas.
+**Evidencia original**: `checks.ts:175` y `mapExtracted` (`gates.ts:200`)
+recortaban a 20 los hallazgos de las compuertas shell, y esas compuertas no
+tenían `blockingCount`. Con una baseline aprobada, `debtOnly` se calculaba sobre
+ese recorte: un fallo **nuevo** más allá de los 20 podía quedar enmascarado.
 
-**Estado**: documentado, no corregido en esta entrega. No afecta hoy porque no
-hay baseline aprobada (`approval` ausente → no se enmascara nada). Corregirlo
-requiere propagar la marca de truncado desde `extractFindings` hasta
-`applyBaseline` y decidir si un recorte alcanzado debe impedir el enmascarado.
+**Corrección aplicada (2026-11-16)**: `extractFindingsDetailed` devuelve el
+total real y una marca `truncated`; `shellGate` la propaga como
+`truncatedFindings` y `baselineMasksDebt` **no enmascara** cuando hubo recorte.
+Las compuertas no-security conservan el recorte de presentación, pero la
+decisión de baseline es fail-closed. `security` mantiene su `blockingCount`
+sobre el conjunto completo.
+
+**Pruebas**: `findings.test.ts` (3 casos: 20 exactos, 25 truncados,
+compatibilidad de `extractFindings`), `baseline-policy.test.ts` (+3: fallo
+nuevo más allá de 20, truncado con baseline aprobada y fallo sin hallazgos de
+deuda) y `exec.test.ts` (marca `captureTruncated`). No se modificó ni aprobó
+ninguna baseline.
+
+**Límite conocido (no bloqueante)**: si una compuerta mezcla al menos un
+hallazgo de deuda con un fallo nuevo que no se puede parsear, el conteo actual
+no distingue ambos y la baseline podría enmascararlo. Cerrarlo exige guardar un
+recuento de fallos o el código de salida por compuerta en la baseline; se deja
+documentado para no ampliar el alcance de esta entrega.
 
 ## P3 — Higiene y portabilidad
 
@@ -462,10 +480,10 @@ requiere propagar la marca de truncado desde `extractFindings` hasta
   `opencode-go/*` con IDs concretos. Es coherente con el README, pero un usuario
   nuevo debe editar 13 archivos (o usar los perfiles MAM) antes de arrancar. Un
   `README` con un perfil de ejemplo neutro reduciría fricción.
-- **P3-2 · `runCommand` hereda `process.env` completo** (`tools/factory/exec.ts:70-75`),
-  así que un comando aprobado puede leer `*_DATABASE_URL`, `*_TOKEN` o `*_KEY`.
-  Es una decisión razonable para escáneres y git; conviene documentarla o
-  filtrar variables.
+- **P3-2 · `runCommand` hereda `process.env` completo** (`tools/factory/exec.ts`),
+  igual que `runArgv`, así que un comando aprobado puede leer `*_DATABASE_URL`,
+  `*_TOKEN` o `*_KEY`. Es una decisión razonable para escáneres y git; conviene
+  documentarla o filtrar variables.
 - **P3-3 · La contraseña de la consola se usa como clave HMAC directa**
   (`ui/server/index.mjs:180-183`) y la sesión dura 7 días por defecto. Con rate
   limit (10 intentos / 5 min) y comparación en tiempo constante, el riesgo es
@@ -543,12 +561,12 @@ El único cambio en la base es el baseline de `run_gates` de la primera tanda
 | `git status --porcelain` | Limpio al empezar y al terminar | — |
 | `npm ci && npm run lint` (Biome) | 0 errores, 32 avisos; 109 archivos; 53 ms | Avisos: 19 claves de lista y 13 dependencias de hooks. |
 | `plugins/factory/node_modules/.bin/tsc -p plugins/factory/tsconfig.json --noEmit` | exit 0 | Solo tipos. |
-| `npm --prefix plugins/factory test` (`tsc -p tsconfig.tests.json` + `node --test`) | 34/34 pruebas; ~455 ms | Cubre `exec`, `temp`, `baseline-policy`, superficie, rutas de binarios y alcance; no el resto del núcleo. |
-| `npm --prefix ui run check` (`tsc --noEmit` + `vitest run` + `vite build`) | OK: 14 archivos, 77 pruebas, build en ~340 ms; bundle principal 287,77 kB | No cubre `tools/factory`. |
-| `security_scan({scanners:["semgrep"]})` | 5 hallazgos (1 alto, 4 medios), 20 s, packs vendorizados | El alto `spawn-shell-true` es de diseño y no se suprime. |
+| `npm --prefix plugins/factory test` (`tsc -p tsconfig.tests.json` + `node --test`) | 46/46 pruebas; ~1,0 s | Cubre `exec` (shell y argv), `temp`, `baseline-policy`, recorte de hallazgos, superficie, rutas de binarios y alcance; no el resto del núcleo. |
+| `npm --prefix ui run check` (`tsc --noEmit` + `vitest run` + `vite build`) | OK: 14 archivos, 77 pruebas, build en ~350 ms; bundle principal 287,77 kB | No cubre `tools/factory`. |
+| `security_scan({scanners:["semgrep"]})` | 4 hallazgos medios, 18 s, packs vendorizados; 1 alto en excepción `nosemgrep` revisada | El alto `spawn-shell-true` queda solo en el camino shell aprobado por humano. |
 | `run_gates({ gates: ["security"] })` antes de la corrección | `error`: `no se pudo parsear la salida JSON` | Trivy con 613 KB de JSON recortado a 64 KB. |
 | `run_gates({ gates: ["security"] })` tras corregir P1-6 | Trivy `findings`; 23 hallazgos; `error` solo por Semgrep ausente | Los altos de gitleaks están en archivos ignorados. |
-| `run_gates` check completo (`de57afa8`) | **4 pass** (lint, typecheck, build, test), 8 skipped, **1 fail bloqueante** (`security`); 28 hallazgos: 13 publicables, 15 locales; `blocking: 6` | La única compuerta bloqueante es `security`: 1 alto publicable + 5 altos locales (política `block`). |
+| `run_gates` check completo (`e9ded56e`, iteración 3) | **4 pass** (lint, typecheck, build, test), 8 skipped, **1 fail no bloqueante** (`security`); 27 hallazgos: 12 publicables, 15 locales; `blocking: 0` | Con `local_findings: report` y la excepción revisada, `security` no bloquea; los 12 publicables son medios. |
 | `run_gates` check con baseline no aprobada (`cc8a98ad`) | `lint` recuperó `blocking: true` con «deuda de baseline sin aprobación humana; no se enmascara» | Evidencia en vivo del fail-closed de P1-1. |
 | `run_gates({mode:"baseline"})` sin `confirmed` | Rechazado antes de ejecutar compuertas | Prueba unitaria + mensaje de la tool. |
 | `factory_doctor` | **110 `ok`, 0 `warn`, 0 `error`**; Semgrep 1.185.0 resuelto (también fuera del `PATH`) | El doctor usa ahora la misma resolución de binarios que la compuerta. |
@@ -563,8 +581,9 @@ El único cambio en la base es el baseline de `run_gates` de la primera tanda
 forma efectiva `factory.baseline`, `factory.scan_scope`, `review_submit`,
 `shell`, `git.commit` y `edit` antes de ejecutar las tools (es core externo); el
 comportamiento bloqueante de `permission.asked`; y los permisos de archivo de
-`service.json`. No se intentó aprobar una baseline ni activar `report`: habría
-requerido una persona en el cliente interactivo y no se simuló.
+`service.json`. La activación de `report` y la excepción `nosemgrep` se
+aprobaron explícitamente por el mantenedor; el permiso `factory.scan_scope` lo
+concedió el runtime, no el agente. No se aprobó ninguna baseline.
 
 ## Revisión independiente
 
@@ -747,6 +766,34 @@ aprobado corresponde a la lógica revisada, no a ese refactor.
 
 No se modificaron migraciones ni datos, ni la configuración global de OpenCode.
 
+**Fase de ejecución sin shell y P2-12 (quinta entrega, 2026-11-16)**:
+
+33. `exec.ts`: nuevo `runArgv(ejecutable, args)` con `spawn` y `shell: false`,
+    más `displayArgv` para auditoría y `AbortSignal` para cancelación; se
+    conserva `runCommand` para comandos de perfil y la cadena `php -l`.
+34. Migrados a `runArgv`: `git.ts`, `subtasks.ts`, `reviews.ts`, `phase.ts`,
+    `doctor.ts`, `security.ts` (escáneres y alcance publicable) y las
+    compuertas internas de `gates.ts`. Toda autorización `permission.assert`
+    sigue recibiendo la representación del comando.
+35. `exec.test.ts`: 6 pruebas nuevas para espacios, comillas, metacaracteres,
+    inyección, ejecutable inexistente, timeout, cancelación, argv vacío y NUL.
+36. P2-12: `extractFindingsDetailed` marca `truncated`; `shellGate` lo propaga
+    y `baselineMasksDebt` no enmascara con recorte ni con un `fail` sin
+    hallazgos de deuda. `captureTruncated` cubre el recorte de 64 KB.
+    `findings.test.ts` (3) y `baseline-policy.test.ts` (+3).
+37. Excepción `nosemgrep` puntual en `runCommand` tras auditar los dos puntos
+    de entrada; riesgo residual en `SECURITY.md`. `local_findings: "report"`
+    activado con aprobación humana y permiso `factory.scan_scope`; el valor
+    global sigue en `block`.
+38. Verificado: 46 pruebas del plugin, 77 de la consola, tsc plugin/UI, lint
+    (0 errores, 32 avisos), build y `run_gates` (`e9ded56e`, 4 pass, security
+    fail no bloqueante, 0 bloqueantes). Sin baseline nueva.
+39. Rollback de integración: `git merge --abort` se ejecuta sin un
+    `permission.assert` nuevo. Solo corre tras un `git merge --no-ff` que sí
+    pasó por el helper con permiso, sobre un checkout principal comprobado
+    limpio, y su exit code se reporta. Se prioriza no dejar el repositorio en
+    conflicto si la aprobación se deniega en ese punto; no es una operación
+    nueva ni destructiva.
 
 El único cambio en PostgreSQL es el perfil del proyecto (fase 1).
 
@@ -757,13 +804,13 @@ El único cambio en PostgreSQL es el perfil del proyecto (fase 1).
 | 1 | Exigir `confirmed` en waivers de `task_close` | Cambia el flujo de cierre documentado. |
 | 2 | Verificar el agente en `review_submit` | Requiere conocer la API de contexto y probarlo con sesiones reales. |
 | 3 | Permisos restrictivos en sesiones de revisores | Cambio de comportamiento en `review_run`; hay que validar que los revisores sigan pudiendo leer. |
-| 4 | Pruebas del resto de `tools/factory` | Hay runner y 34 casos; falta cubrir paths, severidad, ruteo, presupuesto y MAM. |
+| 4 | Pruebas del resto de `tools/factory` | Hay runner y 46 casos; falta cubrir paths, severidad, ruteo, presupuesto y MAM. |
 | 5 | Restringir `/api/repo/status` a raíces permitidas | Cambio funcional en la consola; conviene decidir la lista de raíces. |
 | 6 | Automatizar la migración 010 en el runner | Ya está documentada como manual; moverla al runner cambia el arranque del plugin y requiere probarla con una base real. |
 | 7 | Tags, releases y `CHANGELOG.md` | Decisión editorial del mantenedor. |
 | 8 | Sustituir `opencode-go` en los 13 agentes por un perfil neutro | Cambia la configuración por defecto de todos los agentes. |
-| 9 | Decidir sobre `spawn-shell-true` en `exec.ts` | Es el diseño de `runCommand` (comando aprobado + `shellQuote`). Opciones: excepción revisada o refactor a argv; ninguna se aplica sin tu decisión. |
-| 10 | Activar `quality.security.local_findings: "report"` | Reduce lo que bloquea; implementado y probado, pero requiere tu autorización (`factory.scan_scope`). Aun así quedaría el alto de `exec.ts`. |
+| 9 | ~~Decidir sobre `spawn-shell-true` en `exec.ts`~~ | **Resuelto**: migración a `runArgv` y excepción puntual revisada para `runCommand`. |
+| 10 | ~~Activar `quality.security.local_findings: "report"`~~ | **Resuelto**: activado con aprobación humana y permiso `factory.scan_scope`; el default global sigue en `block`. |
 | 11 | Activar `noArrayIndexKey` y `useExhaustiveDependencies` como error | Requiere revisar 32 casos de hooks y claves de lista, con riesgo de cambios de comportamiento. |
 ## Fuera de alcance
 

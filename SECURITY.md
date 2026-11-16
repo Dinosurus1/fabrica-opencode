@@ -98,23 +98,30 @@ Dos cambios de comportamiento, con pruebas unitarias:
   "permission"` (incluidas las antiguas) **no enmascara** deuda: los fallos
   siguen bloqueando. Se guarda el resumen anterior y el `gate_run` de baseline
   con fallos se registra como `fail`.
+- **Un fallo sin hallazgos de deuda no se enmascara.** Si la compuerta falla y
+  no hay ningún hallazgo emparejado con la baseline (por ejemplo, un error de
+  salida no parseable), la deuda no tiene evidencia y sigue bloqueando. Tampoco
+  se enmascara si la salida se recortó (`truncatedFindings`), porque no se puede
+  demostrar que lo de fuera del recorte sea deuda.
 - **Resultados de escáneres en archivos privados.** Semgrep, OSV-Scanner y Trivy
   escriben su JSON en un directorio temporal `0700` con archivo `0600`, tope de
   64 MB y borrado en `finally`. El parser lee el archivo completo; nunca la
   captura recortada de 64 KB que se envía al modelo. Un archivo ausente,
   truncado, ilegible o un JSON inválido cuentan como `error`, no como `ok`.
 
-Pruebas: `npm --prefix plugins/factory test` (34 casos: resultado grande,
+Pruebas: `npm --prefix plugins/factory test` (46 casos: resultado grande,
 tope, timeout, código de salida, archivo preexistente, symlink, JSON inválido,
-aprobación de baseline, superficie de escritura, resolución de binarios en
-`~/.local/bin` y clasificación publicable/local con su política). La integración
-continua ejecuta lint, tipos y pruebas sin PostgreSQL ni OpenCode.
+argv sin shell con espacios/comillas/metacaracteres, cancelación, NUL,
+aprobación de baseline, recorte de hallazgos, superficie de escritura,
+resolución de binarios en `~/.local/bin` y clasificación publicable/local con
+su política). La integración continua ejecuta lint, tipos y pruebas sin
+PostgreSQL ni OpenCode.
 
 ## Hallazgos de escáneres al 2026-11-16
 
 Resultado **sin exponer contenido**: se listan archivos y reglas, no valores.
 
-### Semgrep: 5 hallazgos
+### Semgrep: 4 hallazgos medios y 1 excepción revisada
 
 Instalado con `uv tool install semgrep` (1.185.0, aislado en
 `~/.local/share/uv/tools/semgrep`, sin `sudo`) y ejecutado con los 10 packs
@@ -122,18 +129,28 @@ vendorizados y `rules/semgrep.yml`.
 
 | Archivo | Severidad | Regla | Lectura |
 |---|---|---|---|
-| `tools/factory/exec.ts:129` | alta | `spawn-shell-true` | `spawn(command, { shell: true })` es el diseño de `runCommand`: ejecuta el comando que el humano aprueba con `permission.assert` y los valores interpolados pasan por `shellQuote`. Riesgo aceptado de diseño, **no un fallo explotable por sí solo**; requiere decisión: excepción revisada o refactor a argv. |
 | `tools/factory/paths.ts:151` | media | `detect-non-literal-regexp` | El glob se construye carácter a carácter con `escapeRegExp`; los comodines se traducen a `[^/]*`. Falso positivo. |
 | `ui/src/lib/handoff.ts:103` | media | `detect-non-literal-regexp` | El nombre de sección pasa por `escapeRegExp` y viene de una lista fija. Falso positivo. |
 | `ui/src/components/sessions/Forms.tsx:105` | media | `detect-non-literal-regexp` | `new RegExp(field.pattern)` valida un formulario del servidor local; el patrón no es del usuario remoto. Riesgo bajo. |
-| `ui/src/pages/Memory.tsx:618` | media | `raw-html-format` | Falso positivo sobre JSX (`<p>…</p>`); no hay `dangerouslySetInnerHTML` en la consola. |
+| `ui/src/pages/Memory.tsx:618` | media | `raw-html-format` | Falso positivo sobre JSX: no hay `dangerouslySetInnerHTML` en la consola. |
+
+**Excepción revisada (`nosemgrep`)**: `tools/factory/exec.ts` conserva
+`spawn(..., { shell: true })` en `runCommand` porque ejecuta comandos que un
+humano configura en el perfil (`run_gates`, `run_checks`). Antes de ejecutarlos
+se comprueba `looksLikeSecret` y se pide `permission.assert` con acción
+`shell`; los valores que interpola la fábrica pasan por `shellQuote`. El camino
+sin shell es `runArgv`, usado por git, los escáneres y el doctor. La supresión
+es de una sola línea y está justificada en el código; ver «Ejecución de
+comandos».
 
 Los 6 hallazgos medios de `.github/workflows/ci.yml`
 (`github-actions-mutable-action-tag`) se corrigieron fijando
 `actions/checkout` y `actions/setup-node` al commit SHA de v4.4.0.
 
 Total de la compuerta al 2026-11-16: 27 hallazgos; **12 publicables y 15
-locales**.
+locales**. Por severidad: 5 altos, todos locales (Gitleaks), y 22 medios. Los
+12 publicables son medios de Semgrep (4), OSV (4) y Trivy (4); ninguno bloquea
+por la política de severidades.
 
 ### Gitleaks: 5 hallazgos, 0 en archivos versionados
 
@@ -157,6 +174,14 @@ Gitleaks no respeta `.gitignore`.
 - **2 = fixture de Slack Webhook** en el pack de Semgrep (mismo caso que
   Gitleaks), en un directorio ignorado.
 
+### OSV-Scanner: 4 hallazgos medios
+
+Los mismos dos avisos (`GHSA-3g3m-2fjr-6pw4` de `glob` y
+`GHSA-g3hv-75wg-m249` de `minimatch`) que Trivy, sobre
+`plugins/factory/package-lock.json`. Son transitivos de `@opencode/plugin`, no
+dependencias directas. Se reportan por duplicado porque dos escáneres miran el
+mismo lockfile; no bloquean por severidad.
+
 ## Alcance del escaneo: publicable frente a local
 
 La compuerta clasifica cada hallazgo por ruta:
@@ -179,7 +204,7 @@ publicable** y se bloquea de más, nunca de menos.
 | Valor | Efecto |
 |---|---|
 | `block` (por defecto) | Todos los hallazgos cuentan. Un alto local bloquea, como hasta ahora. |
-| `report` | Solo los publicables deciden el bloqueo. Los locales se cuentan y se listan por archivo y regla en la evidencia, sin contenido, y no bloquean. |
+| `report` | Solo los publicables deciden el bloqueo. Los locales se cuentan y aparecen en la evidencia; `security_scan` los sigue listando por archivo y regla, sin contenido, y no bloquean. |
 
 Cambiarla es una reducción del alcance bloqueante y **requiere autorización
 humana**: `project_profile_set` exige `confirmed: true` y pide el permiso
@@ -187,10 +212,50 @@ humana**: `project_profile_set` exige `confirmed: true` y pide el permiso
 autorización el perfil no se modifica. No se añaden exclusiones generales a
 `.gitleaksignore`.
 
-**Efecto de activar `report` hoy**: los 15 hallazgos locales dejarían de
-bloquear, pero quedaría **1 alto publicable** (`spawn-shell-true` en
-`exec.ts`) que seguiría bloqueando `security`. Es decir, `report` no basta para
-cerrar la tarea; el alto necesita una decisión explícita.
+**Estado en este proyecto**: `report` está activado por decisión humana
+(2026-11-16). Los 15 hallazgos locales se siguen contando y listando, pero no
+bloquean; los publicables sí. El valor por defecto global sigue siendo `block`.
+Con `report`, la compuerta `security` queda sin bloqueantes reales: los 4
+publicables restantes son medios (que no bloquean por política) y el alto de
+`runCommand` está en la excepción revisada.
+
+## Ejecución de comandos
+
+La fábrica tiene dos caminos separados:
+
+- `runArgv(ejecutable, args)`: `spawn` con `shell: false`. Los argumentos
+  llegan literales; espacios, comillas y metacaracteres no se reinterpretan.
+  Lo usan git, Semgrep/Gitleaks/OSV/Trivy, `factory_doctor` y las compuertas
+  internas. Es el camino preferido.
+- `runCommand(comando)`: `spawn` con `shell: true`, solo para comandos que un
+  humano configura como cadena en el perfil (`run_gates`, `run_checks`) o para
+  la cadena interna de `php -l`, donde cada ruta pasa por `shellQuote`.
+
+Ambos caminos conservan timeout con SIGKILL al grupo, captura acotada (con
+marca `captureTruncated` para que una compuerta no la confunda con salida
+completa), volcado privado (`0600`, `wx`) y cancelación por `AbortSignal`. La
+redacción de secretos la aplican los consumidores con `redact()`/`tail()` antes
+de devolver texto al modelo. Antes de lanzar un comando de perfil se exige
+`permission.assert` con acción `shell`; no hay interpolación de texto del modelo
+en `runCommand`.
+
+Riesgo residual de la excepción: si un futuro llamador pasa a `runCommand` una
+cadena construida con entrada no confiable sin `shellQuote`, el shell la
+interpretaría. La mitigación es de código: los únicos llamadores actuales son
+los dos puntos de entrada auditados y la cadena de PHP; cualquier uso nuevo
+debe preferir `runArgv`.
+
+`run_checks` permite además overrides de comando enviados por el llamador. Es
+un camino preexistente al shell, pero pasa por `looksLikeSecret` y por
+`permission.assert` interactivo antes de ejecutarse; no se trata de un comando
+de perfil guardado. Si el runtime guarda la aprobación, el comando idéntico
+puede reutilizarse, igual que un comando de perfil.
+
+Excepción de rollback: `git merge --abort` se ejecuta sin un `permission.assert`
+nuevo. Solo corre tras un `git merge --no-ff` que sí pasó por el helper con
+permiso, sobre un checkout principal comprobado limpio; su código de salida se
+reporta. Si la aprobación se denegara en ese punto, un prompt no debería dejar
+el repositorio en conflicto.
 
 ## Semgrep
 

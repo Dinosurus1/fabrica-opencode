@@ -627,8 +627,14 @@ Detalles:
 - La compuerta de seguridad separa hallazgos **publicables** (índice y cambios
   pendientes) de **locales** (ignorados por git). Por defecto ambos bloquean;
   `quality.security.local_findings: "report"` hace que los locales solo se
-  reporten, y cambiarlo exige aprobación humana (`factory.scan_scope`). Ver
-  `SECURITY.md` §Alcance del escaneo.
+  reporten, y cambiarlo exige aprobación humana (`factory.scan_scope`). En este
+  repositorio está activado `report`; el valor global por defecto sigue en
+  `block`. Ver `SECURITY.md` §Alcance del escaneo.
+- Los comandos internos (git, escáneres, doctor) se ejecutan con `runArgv`, sin
+  shell. `runCommand` conserva el shell solo para comandos configurados por el
+  humano en el perfil o los overrides de `run_checks` (que pasan por
+  `looksLikeSecret` + `permission.assert`); ver `SECURITY.md` §Ejecución de
+  comandos.
 - Si un repo no define `lint` y la política lo marca bloqueante, el `skipped`
   bloquea el cierre: se aprueba una baseline o se ajusta la política con
   `quality_policy_set`. No se usa la baseline para fingir que existe lint.
