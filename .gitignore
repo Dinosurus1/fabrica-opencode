@@ -42,6 +42,8 @@ ui/.vite/
 ui/test-results/
 ui/playwright-report/
 .playwright-mcp/
+# Salida compilada de las pruebas del plugin (npm --prefix plugins/factory test)
+plugins/factory/.test-build/
 
 # Packs de Semgrep: licencia Semgrep Rules v1.0, se descargan aparte
 plugins/factory/rules/packs/

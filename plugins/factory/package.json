@@ -7,6 +7,9 @@
   "exports": {
     ".": "./index.ts"
   },
+  "scripts": {
+    "test": "tsc -p tsconfig.tests.json && node --test .test-build/tools/factory"
+  },
   "dependencies": {
     "@opencode/plugin": "2.2.5",
     "pg": "^8.16.3"

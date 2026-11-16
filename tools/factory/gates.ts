@@ -15,6 +15,12 @@ import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { FactoryDb, FactoryProfile, ProjectRef } from "./db.js";
 import type { PlanStore } from "./plan-db.js";
+import {
+  baselineApprovalRecord,
+  baselineRequestGuard,
+  baselineRunStatus,
+  isBaselineApproved,
+} from "./baseline-policy.js";
 import { extractFindings, type Finding } from "./checks.js";
 import { evaluateCoverage, getCoverageConfig, parseCoverageOutput, parseCoverageReport } from "./coverage.js";
 import { runCommand, shellQuote, tail, type CommandResult } from "./exec.js";
@@ -809,7 +815,11 @@ function applyPolicy(result: GateResult, policy: ReturnType<typeof policyFor>): 
   return { ...result, blocking: policy.blocking[result.gate] ?? false };
 }
 
-function applyBaseline(result: GateResult, baselineGate: Record<string, unknown> | null): GateResult {
+function applyBaseline(
+  result: GateResult,
+  baselineGate: Record<string, unknown> | null,
+  approved: boolean,
+): GateResult {
   const findings = result.findings.map((finding) => ({ ...finding }));
   if (!baselineGate) {
     return { ...result, findings: findings.map((finding) => ({ ...finding, new: true })), new_findings: findings.length, debt_findings: 0 };
@@ -835,6 +845,19 @@ function applyBaseline(result: GateResult, baselineGate: Record<string, unknown>
   const debtOnly =
     (baselineStatus === "fail" && result.status === "fail" && newCount === 0) ||
     (baselineStatus === "skipped" && result.status === "skipped" && baselineReason === String(result.skipped_reason ?? ""));
+  // Fail-closed: sin aprobación humana verificable, la deuda sigue bloqueando.
+  if (debtOnly && !approved) {
+    return {
+      ...result,
+      findings,
+      new_findings: newCount,
+      debt_findings: debtCount,
+      blocking: result.blocking,
+      evidence: result.blocking
+        ? `${result.evidence} · deuda de baseline sin aprobación humana; no se enmascara`
+        : result.evidence,
+    };
+  }
   return {
     ...result,
     findings,
@@ -857,6 +880,12 @@ export function createGatesTools(deps: GatesToolsDeps): ToolDef[] {
           task_id: { type: "string", description: "UUID de la tarea." },
           iteration: { type: "integer", minimum: 1, maximum: 3, default: 1 },
           mode: { type: "string", enum: ["check", "baseline"], default: "check" },
+          confirmed: {
+            type: "boolean",
+            default: false,
+            description:
+              "Obligatorio en mode=baseline: confirma que un humano aprueba guardar la línea base. La tool pide además la autorización `factory.baseline`.",
+          },
           gates: {
             type: "array",
             items: { type: "string", enum: GATE_ORDER },
@@ -899,6 +928,8 @@ export function createGatesTools(deps: GatesToolsDeps): ToolDef[] {
           id: String(context.id),
         };
         const mode = input.mode === "baseline" ? "baseline" : "check";
+        const guard = baselineRequestGuard({ mode, confirmed: input.confirmed });
+        if (!guard.ok) return fail(guard.reason ?? "Baseline no autorizada.");
         const iteration = typeof input.iteration === "number" ? Math.round(input.iteration) : 1;
         if (iteration < 1 || iteration > 3) return fail("iteration debe estar entre 1 y 3.");
 
@@ -925,16 +956,47 @@ export function createGatesTools(deps: GatesToolsDeps): ToolDef[] {
         }
         requested.sort((left, right) => GATE_ORDER.indexOf(left) - GATE_ORDER.indexOf(right));
 
+        // Guardar la línea base puede debilitar las compuertas: exige una
+        // autorización humana en el runtime. No se `save` la regla para que
+        // cada baseline vuelva a preguntar.
+        if (mode === "baseline") {
+          try {
+            await deps.permission.assert({
+              sessionID: gateContext.sessionID,
+              agent: gateContext.agent,
+              source: { type: "tool", messageID: gateContext.messageID, id: gateContext.id },
+              action: "factory.baseline",
+              resources: [runProject.directory],
+              metadata: {
+                tool: "run_gates",
+                mode: "baseline",
+                gates: requested.join(","),
+              },
+            });
+          } catch (error) {
+            const detail = error instanceof Error ? error.message : String(error);
+            return fail(
+              `La autorización humana para guardar la línea base fue rechazada o no está disponible (${detail}). ` +
+                "La baseline no se modificó.",
+            );
+          }
+        }
+
         const policy = policyFor(profile);
         const baseline = isPlainObject(profile.baseline) ? profile.baseline : {};
         const baselineGates = isPlainObject(baseline.gates) ? baseline.gates : {};
+        const baselineApproved = isBaselineApproved(baseline);
         const results: GateResult[] = [];
 
         for (const gate of requested) {
           let result = await runGate(deps, gateContext, runProject, profile, gate, input.include_slow === true);
           result = applyPolicy(result, policy);
           if (mode === "check") {
-            result = applyBaseline(result, isPlainObject(baselineGates[gate]) ? (baselineGates[gate] as Record<string, unknown>) : null);
+            result = applyBaseline(
+              result,
+              isPlainObject(baselineGates[gate]) ? (baselineGates[gate] as Record<string, unknown>) : null,
+              baselineApproved,
+            );
           } else {
             result = { ...result, blocking: false };
           }
@@ -954,8 +1016,14 @@ export function createGatesTools(deps: GatesToolsDeps): ToolDef[] {
         if (mode === "baseline") {
           const coverageResult = results.find((result) => result.gate === "coverage");
           const currentCoverage = isPlainObject(coverageResult?.metrics) ? coverageResult.metrics : {};
+          const approvedAt = new Date().toISOString();
           const savedBaseline = {
-            saved_at: new Date().toISOString(),
+            saved_at: approvedAt,
+            approval: baselineApprovalRecord(approvedAt),
+            previous: {
+              saved_at: typeof baseline.saved_at === "string" ? baseline.saved_at : null,
+              summary: typeof baseline.summary === "string" ? baseline.summary : null,
+            },
             coverage: {
               total: typeof currentCoverage.total === "number" ? currentCoverage.total : null,
               changed: typeof currentCoverage.changed === "number" ? currentCoverage.changed : null,
@@ -970,25 +1038,31 @@ export function createGatesTools(deps: GatesToolsDeps): ToolDef[] {
             ])),
             summary,
           };
+          // Un baseline que registra fallos no puede presentarse como «pass».
+          const baselineStatus = baselineRunStatus(results);
+          const recordedFailures = results
+            .filter((result) => result.status === "fail" || result.status === "error")
+            .map((result) => ({ gate: result.gate, status: result.status }));
           await deps.db.setBaseline(project.projectId, savedBaseline);
           await deps.db.createGateRun({
             projectId: project.projectId,
             taskId,
             iteration,
             mode,
-            status: "pass",
+            status: baselineStatus,
             gates: results,
             summary,
-            blockingFailures: [],
+            blockingFailures: recordedFailures,
             warnings: warnings.map((result) => ({ gate: result.gate, status: result.status, reason: result.skipped_reason })),
             gitBranch: branch,
             gitCommit: commit,
           });
           return ok({
-            ok: true,
-            status: "pass",
+            ok: baselineStatus === "pass",
+            status: baselineStatus,
             mode,
             baseline_saved: true,
+            approved: true,
             summary,
             gates: results,
             baseline: savedBaseline,

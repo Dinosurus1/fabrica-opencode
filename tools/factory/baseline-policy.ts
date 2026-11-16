@@ -1,0 +1,74 @@
+/**
+ * Política de la línea base de calidad.
+ *
+ * Qué hace: decide si una petición de baseline está autorizada y si una línea
+ * base guardada puede enmascarar deuda. Es lógica pura (sin E/S) para poder
+ * probarla con `node --test`.
+ *
+ * Regla: una baseline solo puede marcar deuda como «no bloqueante» si guarda
+ * una aprobación humana verificable. Una baseline antigua o escrita sin
+ * aprobación no enmascara nada: se trata como fallo normal.
+ */
+
+export interface BaselineApproval {
+  confirmed: true;
+  /** La aprobación la concede el runtime de permisos, no el agente. */
+  via: "permission";
+  at: string;
+}
+
+export interface BaselineGuard {
+  ok: boolean;
+  reason?: string;
+}
+
+/**
+ * Guarda de entrada de `run_gates`. Solo exige confirmación cuando se va a
+ * escribir la línea base; el modo check no cambia.
+ */
+export function baselineRequestGuard(input: {
+  mode?: unknown;
+  confirmed?: unknown;
+}): BaselineGuard {
+  if (input.mode !== "baseline") return { ok: true };
+  if (input.confirmed !== true) {
+    return {
+      ok: false,
+      reason:
+        "Guardar la línea base puede debilitar las compuertas. Pide aprobación humana explícita y repite con confirmed=true; " +
+        "el sistema pedirá además la autorización `factory.baseline`.",
+    };
+  }
+  return { ok: true };
+}
+
+/** Aprobación que se guarda dentro de la baseline cuando el humano autoriza. */
+export function baselineApprovalRecord(at: string): BaselineApproval {
+  return { confirmed: true, via: "permission", at };
+}
+
+/**
+ * Una baseline solo puede enmascarar deuda si tiene una aprobación completa.
+ * Fail-closed: cualquier baseline sin aprobación (incluidas las antiguas) no
+ * enmascara.
+ */
+export function isBaselineApproved(baseline: unknown): boolean {
+  if (!baseline || typeof baseline !== "object" || Array.isArray(baseline)) return false;
+  const approval = (baseline as { approval?: unknown }).approval;
+  if (!approval || typeof approval !== "object" || Array.isArray(approval)) return false;
+  const record = approval as Record<string, unknown>;
+  return (
+    record.confirmed === true &&
+    record.via === "permission" &&
+    typeof record.at === "string" &&
+    Number.isFinite(Date.parse(record.at))
+  );
+}
+
+/** Estado honesto de una ejecución de baseline: nunca «pass» si algo falló. */
+export function baselineRunStatus(
+  gates: ReadonlyArray<{ status?: unknown }>,
+): "pass" | "fail" {
+  const failed = gates.some((gate) => gate.status === "fail" || gate.status === "error");
+  return failed ? "fail" : "pass";
+}
