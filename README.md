@@ -606,6 +606,9 @@ Detalles:
 - **Sin aprobación no hay enmascaramiento.** Una línea base antigua o escrita
   sin aprobación no convierte fallos en deuda: siguen bloqueando. Para
   aceptar deuda existente, el humano aprueba una baseline nueva.
+- **Al actualizar desde una versión anterior**, la baseline guardada no tiene
+  aprobación: los fallos y skips previos vuelven a bloquear hasta que una
+  persona apruebe una baseline. Es intencionado; no se migra sola.
 - El `gate_run` de una baseline que registra fallos se guarda como `fail`, no
   como `pass`, aunque el baseline se haya guardado.
 - Política por defecto: `build`, `lint`, `typecheck`, `test`, secretos y
