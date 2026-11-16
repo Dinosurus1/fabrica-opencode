@@ -12,7 +12,7 @@
  */
 
 import { spawn } from "node:child_process";
-import { openSync, createWriteStream } from "node:fs";
+import { closeSync, createWriteStream, openSync } from "node:fs";
 
 export interface CommandResult {
   command: string;
@@ -97,10 +97,18 @@ export function runCommand(
     // se sobrescribe y el comando ni siquiera se ejecuta.
     let fileStream: ReturnType<typeof createWriteStream> | null = null;
     if (stdoutFile) {
+      let fd: number | null = null;
       try {
-        const fd = openSync(stdoutFile, "wx", 0o600);
+        fd = openSync(stdoutFile, "wx", 0o600);
         fileStream = createWriteStream(stdoutFile, { fd, mode: 0o600 });
       } catch (error) {
+        if (fd !== null) {
+          try {
+            closeSync(fd);
+          } catch {
+            // El descriptor ya estaba cerrado.
+          }
+        }
         resolve({
           command,
           exitCode: null,
