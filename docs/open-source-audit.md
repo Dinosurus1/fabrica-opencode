@@ -32,6 +32,7 @@ barrera** y de **verificación ausente**:
 | P1 | Sin CI: ninguna compuerta se ejecuta en el servidor | Pendiente |
 | P1 | El perfil del proyecto era de un proyecto sintético y su comando de test era inválido | **Corregido** |
 | P1 | Desinstalación y migraciones documentadas solo en parte | **Documentado**; falta decidir si 010 entra en el runner |
+| P1 | La compuerta de seguridad no puede llegar a `pass`: el JSON de Trivy supera el límite de captura de 64 KB | Pendiente |
 | P2 | 8 hallazgos de refuerzo (waivers, permisos de revisores, RPC, rutas, dependencias) | Pendiente |
 | P3 | 6 mejoras de portabilidad, higiene y documentación | Parcial |
 
@@ -183,6 +184,35 @@ manual de la 010; `README.md` §*Base de datos* y §*Desinstalación* enlazan a 
 apartado. **No se decidió** si la 010 debe entrar en el runner ni se ejecutó
 ninguna migración.
 
+### P1-6 · La compuerta de seguridad falla por truncado de la salida JSON
+
+**Evidencia**:
+
+- `tools/factory/exec.ts:25-32`: la salida de cualquier comando se corta a
+  64 KB (`MAX_CAPTURE`) insertando `…[salida recortada]…` en el centro.
+- `tools/factory/security.ts:341` ejecuta
+  `trivy fs --format json …` y `security.ts:502-503` parsea el resultado como
+  JSON.
+- En este repositorio, el JSON de Trivy mide **613.463 bytes** (medido con
+  `trivy fs --format json … | wc -c`), muy por encima del límite. El parser
+  recibe el JSON cortado y responde
+  `no se pudo parsear la salida JSON: Unrecognized token '…'`.
+- La compuerta queda en `error` (correcto: un error no es `pass`), pero **no
+  puede llegar a verde** en ningún repositorio cuyo JSON supere 64 KB.
+
+**Impacto**: en proyectos reales, `security` bloquea el cierre de forma
+permanente. El mensaje habla de «no se pudo parsear» y apunta a Trivy, no al
+límite de captura, así que la causa se diagnostica mal (yo mismo la atribuí a
+la versión de Trivy en la primera pasada).
+
+**Recomendación**: para escáneres que devuelven JSON, no usar la captura
+recortada: escribir la salida a un archivo temporal y parsearla, o subir el
+límite solo para `security_scan` (p. ej. 16 MB) y recortar únicamente la
+evidencia legible. Añadir una prueba con un JSON sintético de más de 64 KB.
+
+**No corregido**: cambia `exec.ts`, que usan todas las tools, y requiere
+pruebas de regresión.
+
 ## P2 — Refuerzo de la superficie sensible
 
 Salvo donde se indica, los hallazgos se confirmaron leyendo el código en esta
@@ -241,18 +271,12 @@ No son dependencias directas y no se corrigen sin cambiar la versión de
 `@opencode/plugin`. **Recomendación**: revisar en cada actualización de
 OpenCode y no añadir `glob`/`minimatch` propios.
 
-### P2-7 · La compuerta de seguridad no puede llegar a verde en este entorno
+### P2-7 · Semgrep no instalado
 
-Evidencia de `run_gates` baseline: `security` terminó en `error` porque
-`trivy` devolvió un JSON que el parser no reconoce (`no se pudo parsear la
-salida JSON`), y `semgrep` está `missing` (los packs no se descargan solos).
-`gitleaks` solo encontró `service.json`, los packs y un backup, todos ignorados
-por git y ya documentados en `SECURITY.md`.
-
-Es el comportamiento correcto (un error de escáner no es `pass`), pero deja la
-compuerta en rojo permanente hasta instalar Semgrep y actualizar Trivy.
-**Recomendación**: documentar la versión mínima de Trivy y añadir la
-comprobación a `factory_doctor`.
+`semgrep` no está en el `PATH` (`command not found`), no solo faltan los packs.
+La compuerta lo reporta como `missing`, que es el comportamiento correcto.
+**Recomendación**: documentar la instalación del binario además de
+`scripts/fetch-semgrep-packs.sh` en los requisitos.
 
 ### P2-8 · Sin versionado ni changelog
 
@@ -354,7 +378,7 @@ auditoría. Ninguna modifica datos de la base salvo el baseline de `run_gates`
 | `git status --porcelain` | Limpio | — |
 | `plugins/factory/node_modules/.bin/tsc -p plugins/factory/tsconfig.json --noEmit` | exit 0 | No ejecuta nada; solo tipos. |
 | `npm --prefix ui run check` (`tsc --noEmit` + `vitest run` + `vite build`) | OK: 14 archivos, 77 pruebas, build en 284 ms; bundle principal 287,65 kB | No cubre `tools/factory`. |
-| `run_gates({mode:"baseline"})` | 1 pass, 1 fail, 10 skipped, 1 error | El `fail` era el comando de test obsoleto; el `error`, Trivy. |
+| `run_gates({mode:"baseline"})` | 1 pass, 1 fail, 10 skipped, 1 error | El `fail` era el comando de test obsoleto; el `error`, el JSON de Trivy recortado (P1-6). |
 | `gitleaks` (vía `run_gates`) | Solo archivos ignorados: `service.json`, packs, backup | Es el resultado esperado y documentado. |
 | `osv-scanner` offline (vía `run_gates`) | 4 avisos moderados transitivos | Solo lockfiles del plugin. |
 | `npm --prefix ui run test:e2e` (se ejecutó al configurar `quality.e2e` en el perfil y se retiró después) | 6/6 pruebas en 37,7 s, con build previo | Usa Chromium del sistema y crea/borra sesiones `E2E …` en el OpenCode local; no se repetirá mientras `quality.e2e` esté vacío. |
@@ -435,9 +459,9 @@ global de OpenCode.
 | 6 | Pruebas de `tools/factory` | Requiere elegir runner y refactorizar funciones para inyectar dependencias. |
 | 7 | Restringir `/api/repo/status` a raíces permitidas | Cambio funcional en la consola; conviene decidir la lista de raíces. |
 | 8 | Automatizar la migración 010 en el runner | Ya está documentada como manual; moverla al runner cambia el arranque del plugin y requiere probarla con una base real. |
-| 9 | Tags, releases y `CHANGELOG.md` | Decisión editorial del mantenedor. |
-| 10 | Sustituir `opencode-go` en los 13 agentes por un perfil neutro | Cambia la configuración por defecto de todos los agentes. |
-
+| 9 | No truncar la salida JSON de los escáneres (P1-6) | `exec.ts` lo usan todas las tools; requiere subir el límite por escáner y una prueba de regresión con un JSON grande. |
+| 10 | Tags, releases y `CHANGELOG.md` | Decisión editorial del mantenedor. |
+| 11 | Sustituir `opencode-go` en los 13 agentes por un perfil neutro | Cambia la configuración por defecto de todos los agentes. |
 ## Fuera de alcance
 
 - Repetir el E2E, cobertura, mutación o rendimiento.

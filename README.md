@@ -655,7 +655,7 @@ Si el problema no está aquí, abre un issue con el resultado de `factory_doctor
 | La consola no pide login | No hay contraseña configurada | Definir `FACTORY_UI_PASSWORD` o `FACTORY_UI_REQUIRE_AUTH=1`. |
 | La consola no arranca en `4173` | El puerto ya está ocupado (dev y producción usan el mismo) | Parar el otro proceso o cambiar `FACTORY_UI_PORT`. |
 | Semgrep aparece como `missing` | Los packs no se descargan solos por su licencia | Ejecutar `scripts/fetch-semgrep-packs.sh` (requiere red). Sin packs la compuerta no es `pass`. |
-| La compuerta de seguridad da `error` con Trivy | La versión instalada devuelve un JSON que la fábrica no reconoce | Actualizar Trivy y repetir. Un error de escáner nunca cuenta como `pass`. |
+| La compuerta de seguridad da `error` con `no se pudo parsear la salida JSON` | La salida JSON de Trivy/OSV supera el límite de captura de 64 KB y se recorta (`exec.ts`), así que el parser falla | Es un defecto conocido (ver `docs/open-source-audit.md`, P1-6). Mientras no se corrija, ejecuta el escáner a mano sobre un subdirectorio y lee la evidencia: la compuerta no puede llegar a `pass`. |
 | `run_gates` falla en `test` con `Vitest failed to find the current suite` | El perfil del proyecto apunta a un comando de test que no es el del repo | En este repo: `npm --prefix ui run test`. Corregir el comando con `project_profile_set`. |
 | Worktrees huérfanos o con `.git` roto | Una tarea se interrumpió | `plan_resume` y `factory_doctor` los detectan; la limpieza final es manual. |
 | Cobertura en PHP aparece como `skipped` | No hay Xdebug ni PCOV | Instalar la extensión o aceptar el skip documentado. |
