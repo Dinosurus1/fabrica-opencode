@@ -99,8 +99,22 @@ export function baselineMasksDebt(input: {
   debtOnly: boolean;
   blockingCount?: number;
   blockingDebt: number;
+  /**
+   * Hallazgos del recorte marcados como deuda. Un fallo sin ninguno no tiene
+   * evidencia de deuda: puede ser un error nuevo no parseado y no se enmascara.
+   */
+  debtFindings?: number;
+  /** Estado de la compuerta; un `fail` sin hallazgos de deuda es sospechoso. */
+  status?: string;
+  /**
+   * La compuerta recortó hallazgos: no se puede demostrar que los de fuera del
+   * recorte sean deuda, así que no se enmascara (fail-closed).
+   */
+  truncated?: boolean;
 }): boolean {
   if (!input.approved || !input.debtOnly) return false;
+  if (input.truncated === true) return false;
+  if (input.status === "fail" && (input.debtFindings ?? 0) === 0) return false;
   if (typeof input.blockingCount === "number" && input.blockingCount > input.blockingDebt) return false;
   return true;
 }

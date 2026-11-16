@@ -71,7 +71,15 @@ function normalizeFile(file: string, root: string): string | null {
   return relative(root, absolute) || clean;
 }
 
-export function extractFindings(output: string, root: string): Finding[] {
+export const FINDINGS_LIMIT = 20;
+
+export interface ExtractedFindings {
+  findings: Finding[];
+  total: number;
+  truncated: boolean;
+}
+
+function collectFindings(output: string, root: string): Finding[] {
   const clean = stripAnsi(output);
   const lines = clean.split(/\r?\n/);
   const findings: Finding[] = [];
@@ -172,7 +180,29 @@ export function extractFindings(output: string, root: string): Finding[] {
 
   // Los hallazgos con archivo concreto son más útiles que el error genérico.
   findings.sort((left, right) => Number(left.file === "salida") - Number(right.file === "salida"));
-  return findings.slice(0, 20);
+  return findings;
+}
+
+/** Hallazgos recortados al límite de presentación (compatibilidad). */
+export function extractFindings(output: string, root: string): Finding[] {
+  return collectFindings(output, root).slice(0, FINDINGS_LIMIT);
+}
+
+/**
+ * Hallazgos con metadatos de truncado. Las compuertas usan `truncated` para no
+ * enmascarar con una baseline un fallo nuevo que quede fuera del recorte.
+ */
+export function extractFindingsDetailed(
+  output: string,
+  root: string,
+  limit = FINDINGS_LIMIT,
+): ExtractedFindings {
+  const all = collectFindings(output, root);
+  return {
+    findings: all.slice(0, limit),
+    total: all.length,
+    truncated: all.length > limit,
+  };
 }
 
 function summarize(

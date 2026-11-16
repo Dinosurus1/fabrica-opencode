@@ -81,3 +81,44 @@ test("una baseline aprobada no enmascara bloqueantes fuera del recorte", () => {
   assert.equal(baselineMasksDebt({ approved: false, debtOnly: true, blockingDebt: 6 }), false);
   assert.equal(baselineMasksDebt({ approved: true, debtOnly: false, blockingDebt: 6 }), false);
 });
+
+test("un fallo nuevo más allá de los 20 resultados no se enmascara", () => {
+  // 20 hallazgos de deuda en el recorte + 1 nuevo fuera: el conteo completo lo delata.
+  assert.equal(
+    baselineMasksDebt({ approved: true, debtOnly: true, blockingCount: 21, blockingDebt: 20 }),
+    false,
+  );
+  // Mismo número de bloqueantes que de deuda: no hay nada nuevo que ocultar.
+  assert.equal(
+    baselineMasksDebt({ approved: true, debtOnly: true, blockingCount: 20, blockingDebt: 20 }),
+    true,
+  );
+});
+
+test("si la compuerta truncó hallazgos, la baseline no enmascara aunque esté aprobada", () => {
+  assert.equal(
+    baselineMasksDebt({ approved: true, debtOnly: true, blockingDebt: 20, truncated: true }),
+    false,
+  );
+  assert.equal(
+    baselineMasksDebt({ approved: true, debtOnly: true, blockingCount: 5, blockingDebt: 5, truncated: false }),
+    true,
+  );
+});
+
+test("un fallo sin hallazgos de deuda no se enmascara", () => {
+  // Fallo nuevo sin salida parseable: no hay evidencia de que sea deuda.
+  assert.equal(
+    baselineMasksDebt({ approved: true, debtOnly: true, status: "fail", debtFindings: 0, blockingDebt: 0 }),
+    false,
+  );
+  assert.equal(
+    baselineMasksDebt({ approved: true, debtOnly: true, status: "fail", debtFindings: 1, blockingDebt: 1 }),
+    true,
+  );
+  // Un skip con la misma razón sí puede seguir siendo deuda sin hallazgos.
+  assert.equal(
+    baselineMasksDebt({ approved: true, debtOnly: true, status: "skipped", debtFindings: 0, blockingDebt: 0 }),
+    true,
+  );
+});

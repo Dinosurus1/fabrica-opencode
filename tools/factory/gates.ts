@@ -23,9 +23,9 @@ import {
   isBaselineApproved,
 } from "./baseline-policy.js";
 import { blockingFindings, parseLocalFindingsPolicy } from "./scan-scope.js";
-import { extractFindings, type Finding } from "./checks.js";
+import { extractFindingsDetailed, type Finding } from "./checks.js";
 import { evaluateCoverage, getCoverageConfig, parseCoverageOutput, parseCoverageReport } from "./coverage.js";
-import { runCommand, shellQuote, tail, type CommandResult } from "./exec.js";
+import { runArgv, runCommand, shellQuote, tail, type CommandResult } from "./exec.js";
 import { getChangedFiles, getCurrentBranch } from "./git.js";
 import { runSecurityScan } from "./security.js";
 import { fail, looksLikeSecret, ok, type ToolDef } from "./types.js";
@@ -84,6 +84,8 @@ interface GateResult {
   debt_findings?: number;
   /** Hallazgos que bloquean, calculados sobre el conjunto completo (no el recorte). */
   blockingCount?: number;
+  /** `true` si la salida produjo más hallazgos que el recorte guardado. */
+  truncatedFindings?: boolean;
 }
 
 interface GateContext {
@@ -197,7 +199,7 @@ function findingCounts(findings: GateFinding[]): Record<string, number> {
 }
 
 function mapExtracted(findings: Finding[], gate: GateName): GateFinding[] {
-  return findings.slice(0, 20).map((finding) => ({
+  return findings.map((finding) => ({
     file: finding.file,
     line: finding.line,
     severity: "medium",
@@ -266,7 +268,8 @@ async function shellGate(
     };
   }
   const output = [result.stdout, result.stderr].filter(Boolean).join("\n");
-  const findings = mapExtracted(extractFindings(output, project.directory), gate);
+  const extracted = extractFindingsDetailed(output, project.directory);
+  const findings = mapExtracted(extracted.findings, gate);
   const status: GateStatus = result.timedOut
     ? "error"
     : result.error
@@ -280,7 +283,8 @@ async function shellGate(
     blocking: false,
     applicable: true,
     findings,
-    evidence: `exit ${result.exitCode ?? "?"}; ${findings.length} hallazgo(s); ${tail(output, 240)}`,
+    truncatedFindings: extracted.truncated || result.captureTruncated,
+    evidence: `exit ${result.exitCode ?? "?"}; ${extracted.total} hallazgo(s); ${tail(output, 240)}`,
     duration_ms: result.durationMs,
     skipped_reason: null,
     network: null,
@@ -407,7 +411,7 @@ function phpCoverageSkipReason(project: ProjectRef, profile: FactoryProfile | nu
   const languages = Array.isArray(profile?.stack?.languages) ? profile.stack.languages : [];
   if (!languages.includes("php")) return null;
   return (async () => {
-    const modules = await runCommand("php -m", project.directory, 5_000);
+    const modules = await runArgv(["php", "-m"], project.directory, 5_000);
     if (modules.exitCode !== 0) return "php no está disponible; no se puede comprobar xdebug/pcov.";
     if (!/\b(xdebug|pcov)\b/i.test(modules.stdout)) {
       return "PHP sin Xdebug ni PCOV; la cobertura PHP se marca skipped.";
@@ -735,7 +739,7 @@ async function phpSyntaxGate(
 ): Promise<GateResult> {
   let files = (await getChangedFiles(project.directory)).filter((file) => file.endsWith(".php"));
   if (files.length === 0) {
-    const tracked = await runCommand("git ls-files '*.php'", project.directory, 15_000);
+    const tracked = await runArgv(["git", "ls-files", "*.php"], project.directory, 15_000);
     files = tracked.exitCode === 0
       ? tracked.stdout.split(/\r?\n/).map((file) => file.trim()).filter((file) => file.endsWith(".php"))
       : [];
@@ -900,6 +904,9 @@ function applyBaseline(
     debtOnly,
     blockingCount: result.blockingCount,
     blockingDebt,
+    debtFindings: debtCount,
+    status: result.status,
+    truncated: result.truncatedFindings === true,
   });
   // Fail-closed: sin aprobación, o con bloqueantes sin clasificar, la deuda
   // sigue bloqueando.
@@ -1077,7 +1084,7 @@ export function createGatesTools(deps: GatesToolsDeps): ToolDef[] {
         const summary = `${results.filter((result) => result.status === "pass").length} pass, ${results.filter((result) => result.status === "fail").length} fail, ${results.filter((result) => result.status === "skipped").length} skipped, ${results.filter((result) => result.status === "error").length} error`;
 
         const branch = await getCurrentBranch(runProject.directory).catch(() => null);
-        const headResult = await runCommand("git rev-parse HEAD", runProject.directory, 10_000).catch(() => null);
+        const headResult = await runArgv(["git", "rev-parse", "HEAD"], runProject.directory, 10_000).catch(() => null);
         const commit = headResult && headResult.exitCode === 0 ? headResult.stdout.trim() : null;
 
         if (mode === "baseline") {
