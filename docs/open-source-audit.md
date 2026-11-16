@@ -33,8 +33,8 @@ barrera** y de **verificación ausente**:
 | P1 | El perfil del proyecto era de un proyecto sintético y su comando de test era inválido | **Corregido** |
 | P1 | Desinstalación y migraciones documentadas solo en parte | **Documentado**; falta decidir si 010 entra en el runner |
 | P1 | La compuerta de seguridad no puede llegar a `pass`: el JSON de Trivy supera el límite de captura de 64 KB | Pendiente |
-| P2 | 8 hallazgos de refuerzo (waivers, permisos de revisores, RPC, rutas, dependencias) | Pendiente |
-| P3 | 6 mejoras de portabilidad, higiene y documentación | Parcial |
+| P2 | 9 hallazgos de refuerzo (waivers, permisos de revisores, RPC, rutas, dependencias) | Pendiente |
+| P3 | 7 mejoras de portabilidad, higiene y documentación | Parcial |
 
 La licencia, los textos de comunidad y la experiencia de instalación se
 corrigieron en esta auditoría. El código **no** se modificó.
@@ -273,10 +273,11 @@ OpenCode y no añadir `glob`/`minimatch` propios.
 
 ### P2-7 · Semgrep no instalado
 
-`semgrep` no está en el `PATH` (`command not found`), no solo faltan los packs.
-La compuerta lo reporta como `missing`, que es el comportamiento correcto.
-**Recomendación**: documentar la instalación del binario además de
-`scripts/fetch-semgrep-packs.sh` en los requisitos.
+`factory_doctor` confirma que los 10 packs están vendorizados pero
+`semgrep` no está en el `PATH` (`command not found`). La compuerta lo reporta
+como `missing`, que es el comportamiento correcto. **Recomendación**: documentar
+la instalación del binario (no solo `scripts/fetch-semgrep-packs.sh`) en los
+requisitos.
 
 ### P2-8 · Sin versionado ni changelog
 
@@ -379,6 +380,7 @@ auditoría. Ninguna modifica datos de la base salvo el baseline de `run_gates`
 | `plugins/factory/node_modules/.bin/tsc -p plugins/factory/tsconfig.json --noEmit` | exit 0 | No ejecuta nada; solo tipos. |
 | `npm --prefix ui run check` (`tsc --noEmit` + `vitest run` + `vite build`) | OK: 14 archivos, 77 pruebas, build en 284 ms; bundle principal 287,65 kB | No cubre `tools/factory`. |
 | `run_gates({mode:"baseline"})` | 1 pass, 1 fail, 10 skipped, 1 error | El `fail` era el comando de test obsoleto; el `error`, el JSON de Trivy recortado (P1-6). |
+| `factory_doctor` | 103 `ok`, 7 `warn`, 0 `error`; `schema_version=9`; sin worktrees huérfanos | Los 7 avisos: Semgrep no está en el `PATH` y 6 agentes usan un modelo distinto al del frontmatter porque hay un perfil MAM aplicado. Es el comportamiento documentado, no un fallo. |
 | `gitleaks` (vía `run_gates`) | Solo archivos ignorados: `service.json`, packs, backup | Es el resultado esperado y documentado. |
 | `osv-scanner` offline (vía `run_gates`) | 4 avisos moderados transitivos | Solo lockfiles del plugin. |
 | `npm --prefix ui run test:e2e` (se ejecutó al configurar `quality.e2e` en el perfil y se retiró después) | 6/6 pruebas en 37,7 s, con build previo | Usa Chromium del sistema y crea/borra sesiones `E2E …` en el OpenCode local; no se repetirá mientras `quality.e2e` esté vacío. |
