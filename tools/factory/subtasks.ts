@@ -29,7 +29,8 @@ import {
   type ReservePlan,
   usageTotals,
 } from "./budget.js";
-import { activeMode, selectModel, type WorkMode } from "./model-selection.js";
+import { activeMode, selectModel, type ModelSelection, type WorkMode } from "./model-selection.js";
+import type { BudgetReservationResult } from "./mam-db.js";
 import { runCommand, shellQuote, tail } from "./exec.js";
 import { captureUsage, emptyUsage, type SessionUsageSnapshot, type UsageDeps } from "./usage.js";
 import { fail, ok, type ToolDef } from "./types.js";
@@ -111,7 +112,7 @@ function extractFinalText(messages: unknown): string {
   if (!Array.isArray(messages)) return "";
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index] as Record<string, unknown> | undefined;
-    if (!message || message.type !== "assistant") continue;
+    if (message?.type !== "assistant") continue;
     const content = Array.isArray(message.content) ? message.content : [];
     const text = content
       .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object")
@@ -277,7 +278,7 @@ async function runOne(
   parentExecutionId: string | null = null,
 ): Promise<Record<string, unknown>> {
   const attempts = task.attempts + 1;
-  let selection;
+  let selection: ModelSelection;
   try {
     selection = await selectModel({
       mam: deps.mam,
@@ -439,7 +440,7 @@ async function runOne(
     }).catch(() => undefined);
   };
 
-  let reservation;
+  let reservation: BudgetReservationResult;
   try {
     reservation = await reserveExecution(deps.mam, {
       executionId,
@@ -930,7 +931,7 @@ export function createSubtaskTools(deps: SubtaskToolsDeps): ToolDef[] {
 
         for (const role of roles) {
           const agent = REVIEW_AGENTS[role]!;
-          let selection;
+          let selection: ModelSelection;
           try {
             selection = await selectModel({
               mam: deps.mam,
@@ -1247,12 +1248,12 @@ export function createSubtaskTools(deps: SubtaskToolsDeps): ToolDef[] {
         }
         if (!isSafeBranchName(task.branch)) return fail("La rama de la tarea no es segura.");
         const gate = await deps.db.getLatestGateRun(project.projectId, task.taskId);
-        if (!gate || gate.status !== "pass") return fail("No hay gate_run en verde para la tarea.");
+        if (gate?.status !== "pass") return fail("No hay gate_run en verde para la tarea.");
         const reviews = await deps.db.getReviewsForGate(task.taskId, gate.id, gate.iteration);
         const required = ["code", "qa", ...(isSensitiveTask(task) ? ["security"] : [])];
         for (const role of required) {
           const review = reviews.find((item) => item.role === role);
-          if (!review || review.verdict !== "approved" || review.openBlocking > 0) {
+          if (review?.verdict !== "approved" || review.openBlocking > 0) {
             return fail(`Falta la revisión ${role} aprobada.`);
           }
         }

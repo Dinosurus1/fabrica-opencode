@@ -191,7 +191,7 @@ export function Transcript({
                 {error instanceof Error ? error.message : String(error)}
               </p>
               {onRetry ? (
-                <button
+                <button type="button"
                   className="mt-3 text-[11px] font-medium text-violet-soft hover:text-violet"
                   onClick={onRetry}
                 >
@@ -280,7 +280,7 @@ export function Transcript({
       </div>
 
       {!stick && messages.length > 0 ? (
-        <button
+        <button type="button"
           onClick={jumpToEnd}
           className="absolute bottom-4 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-line bg-carbon-800/95 px-3 py-1.5 text-[11px] font-medium text-muted shadow-lg shadow-black/40 backdrop-blur transition-colors hover:text-ink"
         >
@@ -564,11 +564,12 @@ function splitBlocks(text: string): Block[] {
   const blocks: Block[] = [];
   const fence = /```([^\n`]*)\n?([\s\S]*?)```/g;
   let last = 0;
-  let match: RegExpExecArray | null;
-  while ((match = fence.exec(text))) {
+  let match: RegExpExecArray | null = fence.exec(text);
+  while (match) {
     if (match.index > last) blocks.push({ kind: "text", value: text.slice(last, match.index) });
     blocks.push({ kind: "code", language: match[1].trim() || "text", value: match[2].replace(/\n$/, "") });
     last = fence.lastIndex;
+    match = fence.exec(text);
   }
   if (last < text.length) blocks.push({ kind: "text", value: text.slice(last) });
   return blocks.filter((block) => block.kind === "code" || block.value.trim().length > 0);
@@ -748,7 +749,7 @@ function CodeBlock({ code, language }: { code: string; language: string }) {
     <div className="overflow-hidden rounded-lg border border-line bg-carbon-950">
       <div className="flex items-center gap-2 border-b border-line-soft px-3 py-1.5">
         <span className="font-mono text-[10px] uppercase tracking-wide text-faint">{language}</span>
-        <button
+        <button type="button"
           className="ml-auto flex items-center gap-1 text-[10px] text-faint transition-colors hover:text-ink"
           onClick={() => void copy()}
         >

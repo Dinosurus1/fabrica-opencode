@@ -174,6 +174,7 @@ export function FormsPanel({ forms, pending, error, onReply, onCancel }: FormsPa
                     const value = valueFor(form, field);
                     const label = field.title ?? field.key;
                     return (
+                      // biome-ignore lint/a11y/noLabelWithoutControl: el control se elige en una rama condicional y queda dentro del propio label.
                       <label
                         key={field.key}
                         className={field.type === "boolean" ? "flex items-center gap-2" : "block"}

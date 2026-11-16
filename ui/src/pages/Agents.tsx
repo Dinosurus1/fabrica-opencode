@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Bot, Check, Cpu, Lock, RefreshCw, ShieldCheck, Sparkles } from "lucide-react";
+import { Bot, Check, Cpu, Lock, ShieldCheck, Sparkles } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useProject } from "../components/ProjectContext";
 import {
@@ -17,7 +17,6 @@ import { cn, formatCompact } from "../lib/format";
 import { rpc } from "../lib/rpc";
 import type {
   AgentCatalogEntry,
-  AgentInfo,
   AgentSelection,
   CatalogAgent,
   Profile,
@@ -255,8 +254,14 @@ export function AgentsPage() {
           <div className="space-y-4 p-4">
             <div className="grid gap-4 lg:grid-cols-[260px_1fr]">
               <div>
-                <label className="mb-1.5 block text-xs font-medium text-muted">Modo de selección</label>
+                <label
+                  htmlFor="agent-selection-mode"
+                  className="mb-1.5 block text-xs font-medium text-muted"
+                >
+                  Modo de selección
+                </label>
                 <select
+                  id="agent-selection-mode"
                   className="field"
                   value={mode}
                   onChange={(event) => setMode(event.target.value as AgentSelection["mode"])}

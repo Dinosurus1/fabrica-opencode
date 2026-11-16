@@ -68,6 +68,7 @@ export function getCoverageConfig(profile: FactoryProfile | null): CoverageConfi
 }
 
 export function parseCoverageOutput(text: string): number | null {
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: quita los códigos ANSI reales de la salida de cobertura.
   const clean = text.replace(/\u001b\[[0-9;]*m/g, "");
   const patterns = [
     /All files[^\n]*?\|\s*([\d.]+)\s*\|/i,

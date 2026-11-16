@@ -141,7 +141,7 @@ export function SessionList({
                 : ""}
             </p>
           </div>
-          <button
+          <button type="button"
             className="ml-auto inline-flex h-8 items-center gap-1.5 rounded-lg border border-violet/40 bg-violet/15 px-2.5 text-[11px] font-medium text-violet-soft transition-colors hover:bg-violet/25"
             onClick={onNewChat}
             title="Nuevo chat"
@@ -159,7 +159,7 @@ export function SessionList({
             className="min-w-0 flex-1 bg-transparent text-xs text-ink outline-none placeholder:text-faint"
           />
           {query ? (
-            <button
+            <button type="button"
               onClick={() => onQueryChange("")}
               className="rounded p-0.5 text-faint hover:text-ink"
               aria-label="Limpiar búsqueda"
@@ -170,7 +170,7 @@ export function SessionList({
         </label>
 
         <div className="mt-2 flex flex-wrap items-center gap-1.5">
-          <button
+          <button type="button"
             className={cn(
               "rounded-full border px-2 py-0.5 text-[10px] font-medium transition-colors",
               onlyProject
@@ -182,7 +182,7 @@ export function SessionList({
           >
             Solo este proyecto
           </button>
-          <button
+          <button type="button"
             className={cn(
               "rounded-full border px-2 py-0.5 text-[10px] font-medium transition-colors",
               showSubagents
@@ -202,7 +202,7 @@ export function SessionList({
           <div className="mx-1.5 mb-2 rounded-lg border border-danger/30 bg-danger/5 px-2.5 py-2 text-[10px] leading-4 text-danger">
             No se pudieron cargar las sesiones.
             {onRetry ? (
-              <button className="ml-1 underline underline-offset-2 hover:text-ink" onClick={onRetry}>
+              <button type="button" className="ml-1 underline underline-offset-2 hover:text-ink" onClick={onRetry}>
                 Reintentar
               </button>
             ) : null}
@@ -231,6 +231,7 @@ export function SessionList({
                   const attention = attentionIds?.has(session.id) ?? false;
                   const active = session.id === selectedId;
                   return (
+                    // biome-ignore lint/a11y/useSemanticElements: la fila contiene el botón de borrar; no se puede anidar un <button>.
                     <div
                       key={session.id}
                       role="button"
@@ -272,7 +273,7 @@ export function SessionList({
                           </span>
                           <span className="ml-auto flex shrink-0 items-center gap-1 text-[10px] tabular-nums text-faint">
                             {attention ? (
-                              <span title="Espera tu intervención" aria-label="Necesita atención">
+                              <span title="Espera tu intervención" role="img" aria-label="Necesita atención">
                                 <ShieldAlert size={11} className="text-warning" />
                               </span>
                             ) : null}

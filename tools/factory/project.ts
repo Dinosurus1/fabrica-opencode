@@ -11,7 +11,7 @@
  * tabla `factory_projects`. No leen `.env`, claves ni archivos binarios.
  */
 
-import { accessSync, constants, existsSync } from "node:fs";
+import { accessSync, constants, existsSync, type Dirent } from "node:fs";
 import { realpath, readFile, readdir, stat } from "node:fs/promises";
 import {
   basename,
@@ -148,7 +148,7 @@ async function collectFiles(
 ): Promise<string[]> {
   if (depth > 2) return [];
   const found: string[] = [];
-  let entries;
+  let entries: Dirent[];
   try {
     entries = await readdir(root, { withFileTypes: true });
   } catch {
@@ -224,7 +224,7 @@ async function detectNode(root: string, entries: string[]): Promise<Ecosystem | 
     ...(isPlainObject(pkg.peerDependencies) ? pkg.peerDependencies : {}),
     ...(isPlainObject(pkg.optionalDependencies) ? pkg.optionalDependencies : {}),
   };
-  const has = (name: string) => Object.prototype.hasOwnProperty.call(dependencies, name);
+  const has = (name: string) => Object.hasOwn(dependencies, name);
   const scripts = isPlainObject(pkg.scripts) ? pkg.scripts : {};
 
   const frameworks: string[] = [];
@@ -533,7 +533,7 @@ async function detectPhp(root: string, entries: string[]): Promise<Ecosystem | n
     ...(isPlainObject(composer.require) ? composer.require : {}),
     ...(isPlainObject(composer["require-dev"]) ? composer["require-dev"] : {}),
   };
-  const has = (name: string) => Object.prototype.hasOwnProperty.call(require, name);
+  const has = (name: string) => Object.hasOwn(require, name);
   const scripts = isPlainObject(composer.scripts) ? composer.scripts : {};
   const phpText = await readSome(root, ".php");
   const usesMysql = /\b(PDO|mysqli|mysql_)\b/i.test(phpText) && /\b(mysql|mariadb)\b/i.test(phpText + composerRaw);
@@ -998,7 +998,7 @@ export function createProjectTools(deps: ProjectToolsDeps): ToolDef[] {
         const stack = isPlainObject(input.stack) ? input.stack : {};
         const conventions = isPlainObject(input.conventions) ? input.conventions : {};
         const qualityInput = isPlainObject(input.quality) ? input.quality : {};
-        if (Object.prototype.hasOwnProperty.call(qualityInput, "policy")) {
+        if (Object.hasOwn(qualityInput, "policy")) {
           return fail("La política de compuertas se cambia con quality_policy_set y confirmación explícita.");
         }
         const rawCommands = isPlainObject(input.commands) ? input.commands : {};

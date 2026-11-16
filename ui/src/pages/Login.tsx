@@ -1,11 +1,17 @@
 import { KeyRound, Loader2 } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { HttpError, jsonRequest } from "../lib/http";
 
 export function Login({ onAuthenticated }: { onAuthenticated: () => void }) {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  const passwordRef = useRef<HTMLInputElement>(null);
+
+  // El login es la única pantalla: enfocar el campo ahorra un clic.
+  useEffect(() => {
+    passwordRef.current?.focus();
+  }, []);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -49,20 +55,23 @@ export function Login({ onAuthenticated }: { onAuthenticated: () => void }) {
           </div>
         </div>
 
-        <label className="mb-1.5 block text-[11px] font-medium uppercase tracking-[0.08em] text-faint">
+        <label
+          htmlFor="console-password"
+          className="mb-1.5 block text-[11px] font-medium uppercase tracking-[0.08em] text-faint"
+        >
           Contraseña de la consola
         </label>
         <div className="relative">
           <KeyRound size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint" />
           <input
+            id="console-password"
+            ref={passwordRef}
             type="password"
-            autoFocus
             autoComplete="current-password"
             value={password}
             onChange={(event) => setPassword(event.target.value)}
             className="field h-11 pl-9"
             placeholder="••••••••••••"
-            aria-label="Contraseña de la consola"
           />
         </div>
 

@@ -27,7 +27,7 @@ import { api } from "../lib/api";
 import { cn, formatCompact, formatDate, formatNumber, formatUsd, modelLabel, statusClass } from "../lib/format";
 import { useFactoryHealth } from "../lib/hooks";
 import { rpc } from "../lib/rpc";
-import type { AnalyticsSummary, SessionStats, WorkOverview } from "../lib/types";
+import type { AnalyticsSummary, WorkOverview } from "../lib/types";
 
 const tooltipStyle = {
   background: "#0f131a",

@@ -46,11 +46,6 @@ function projectId(input: Record<string, unknown>, fallback: string): string {
   return asString(input.project_id) || fallback;
 }
 
-function iso(value: unknown): string | null {
-  if (value instanceof Date) return value.toISOString();
-  return typeof value === "string" ? value : null;
-}
-
 function serializeRow(row: Record<string, unknown>): Record<string, unknown> {
   const result: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(row)) {

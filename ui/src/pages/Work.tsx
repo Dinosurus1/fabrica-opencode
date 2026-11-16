@@ -270,7 +270,7 @@ export function WorkPage() {
                 const done = item.tasks_done + item.tasks_merged;
                 const progress = percent(done, item.tasks_total);
                 return (
-                  <button
+                  <button type="button"
                     key={item.id}
                     className="block w-full px-4 py-3 text-left transition-colors hover:bg-carbon-850/70"
                     onClick={() => setPlanId(item.id)}

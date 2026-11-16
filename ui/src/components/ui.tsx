@@ -20,7 +20,7 @@ export function Button({
           ? "btn-danger"
           : "btn";
   return (
-    <button className={cn(variantClass, className)} {...props}>
+    <button type="button" className={cn(variantClass, className)} {...props}>
       {children}
     </button>
   );
@@ -195,6 +195,7 @@ export function Field({
   children: ReactNode;
 }) {
   return (
+    // biome-ignore lint/a11y/noLabelWithoutControl: el control llega en children; este componente solo aporta el texto.
     <label className="block">
       <span className="mb-1.5 block text-xs font-medium text-muted">{label}</span>
       {children}
@@ -253,7 +254,7 @@ export function Modal({
             <h2 className="text-sm font-semibold text-ink">{title}</h2>
             {description ? <p className="mt-1 text-xs leading-5 text-muted">{description}</p> : null}
           </div>
-          <button
+          <button type="button"
             className="rounded-md p-1 text-faint transition-colors hover:bg-carbon-800 hover:text-ink"
             onClick={onClose}
             aria-label="Cerrar"
@@ -331,7 +332,7 @@ export function Tabs<T extends string>({
   return (
     <div className="flex flex-wrap items-center gap-1 rounded-lg border border-line bg-carbon-900 p-1">
       {items.map((item) => (
-        <button
+        <button type="button"
           key={item.value}
           className={cn(
             "rounded-md px-3 py-1.5 text-xs font-medium transition-colors",

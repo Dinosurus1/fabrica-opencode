@@ -8,10 +8,10 @@
 
 import { existsSync } from "node:fs";
 import type { FactoryDb, FactoryProfile, ProjectRef } from "./db.js";
-import type { PlanRecord, PlanStore, PlanTaskRecord } from "./plan-db.js";
+import type { PlanStore } from "./plan-db.js";
 import { isSensitiveTask, slugify } from "./paths.js";
 import { MODELS, routeReview, sameFamily } from "./routing.js";
-import { runCommand, shellQuote, tail } from "./exec.js";
+import { runCommand, shellQuote } from "./exec.js";
 import { fail, ok, type ToolDef } from "./types.js";
 
 export interface PhaseToolsDeps {
@@ -32,23 +32,6 @@ function parseModel(model: string): { providerID: string; id: string } {
   const slash = model.indexOf("/");
   if (slash <= 0) return { providerID: "opencode-go", id: model };
   return { providerID: model.slice(0, slash), id: model.slice(slash + 1) };
-}
-
-function extractFinalText(messages: unknown): string {
-  if (!Array.isArray(messages)) return "";
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index] as Record<string, unknown> | undefined;
-    if (!message || message.type !== "assistant") continue;
-    const content = Array.isArray(message.content) ? message.content : [];
-    const text = content
-      .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object")
-      .filter((item) => item.type === "text" && typeof item.text === "string")
-      .map((item) => String(item.text))
-      .join("\n")
-      .trim();
-    if (text) return text;
-  }
-  return "";
 }
 
 async function waitWithTimeout(runtime: any, sessionID: string, timeoutMs: number): Promise<void> {
@@ -81,16 +64,6 @@ async function resolveBase(project: ProjectRef, profile: FactoryProfile | null):
     if (result.exitCode === 0) return candidate;
   }
   return "HEAD~1";
-}
-
-function usageOf(review: { tokens: { input: number; output: number; reasoning: number; cacheRead: number; cacheWrite: number }; costUsd: number; costSource: "provider" | "catalog" | "unknown"; sessionId: string | null }) {
-  return {
-    sessionId: review.sessionId,
-    tokens: review.tokens,
-    costUsd: review.costUsd,
-    costSource: review.costSource,
-    costBasis: null,
-  };
 }
 
 export function createPhaseTools(deps: PhaseToolsDeps): ToolDef[] {
@@ -179,7 +152,7 @@ export function createPhaseTools(deps: PhaseToolsDeps): ToolDef[] {
           .map((task) => `- ${task.title}: ${task.acceptanceCriteria}`)
           .join("\n");
         const timeout = (typeof input.timeout_minutes === "number" ? Math.round(input.timeout_minutes) : 20) * 60_000;
-        const sessions = await Promise.all(roles.map(async (role) => {
+        await Promise.all(roles.map(async (role) => {
           const agent = REVIEW_AGENTS[role]!;
           const model = route[role]!;
           const session = await deps.runtime.session.create({
@@ -240,7 +213,6 @@ export function createPhaseTools(deps: PhaseToolsDeps): ToolDef[] {
           });
         }
 
-        const taskIds = tasks.map((task) => task.taskId).filter((id): id is string => Boolean(id));
         const subtaskRuns = (await deps.planStore.listSubtaskRuns(planId)).filter((run) => tasks.some((task) => task.id === run.planTaskId));
         let tokensInput = 0;
         let tokensOutput = 0;

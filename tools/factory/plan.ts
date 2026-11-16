@@ -9,7 +9,6 @@ import { randomUUID } from "node:crypto";
 import type { FactoryDb, ProjectRef } from "./db.js";
 import type {
   Autonomy,
-  PlanRecord,
   PlanStore,
   PlanTaskRecord,
   PlanTaskStatus,
@@ -55,7 +54,7 @@ const TASK_STATUSES = [
 ] as const;
 
 function asRecord(value: unknown): Record<string, unknown> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value)
+  return value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : {};
 }
@@ -208,7 +207,7 @@ function decisionSeverity(decision: string, findings: unknown[]): "CRITICO" | "A
   return normalizeSeverity((match as Record<string, unknown>).severity);
 }
 
-function planSummary(plan: PlanRecord, tasks: PlanTaskRecord[]) {
+function planSummary(tasks: PlanTaskRecord[]) {
   const counts: Record<string, number> = {};
   const byPhase: Record<string, { total: number; done: number; active: number; blocked: number }> = {};
   for (const task of tasks) {
@@ -744,7 +743,7 @@ export function createPlanTools(deps: PlanToolsDeps): ToolDef[] {
         const phaseCost = closures.reduce((sum, closure) => sum + closure.costUsd, 0);
         return ok({
           plan,
-          summary: planSummary(plan, tasks),
+          summary: planSummary(tasks),
           next_wave: wave.wave.map((task) => ({ id: task.id, title: task.title, phase: task.phase, assignee: task.assignee })),
           deferred: wave.deferred,
           blocked: wave.blocked,

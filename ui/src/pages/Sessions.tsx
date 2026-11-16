@@ -1549,7 +1549,7 @@ export function SessionsPage() {
         ) : (
           <>
             <header className="flex items-start gap-2.5 border-b border-line-soft px-3 py-2.5 lg:gap-3 lg:px-4 lg:py-3">
-              <button
+              <button type="button"
                 className="mt-0.5 grid size-8 shrink-0 place-items-center rounded-lg border border-line bg-carbon-900 text-muted hover:text-ink lg:hidden"
                 onClick={() => setListOpen(true)}
                 aria-label="Abrir lista de sesiones"
@@ -1621,7 +1621,7 @@ export function SessionsPage() {
                 </div>
               </div>
               <div className="flex shrink-0 items-center gap-1.5">
-                <button
+                <button type="button"
                   className="hidden size-8 place-items-center rounded-lg border border-line bg-carbon-900 text-muted transition-colors hover:text-ink disabled:opacity-40 sm:grid"
                   onClick={refresh}
                   title="Actualizar ahora"
@@ -1629,14 +1629,14 @@ export function SessionsPage() {
                 >
                   <RefreshCw size={14} className={cn(sessions.isFetching || context.isFetching ? "animate-spin" : undefined)} />
                 </button>
-                <button
+                <button type="button"
                   className="hidden size-8 place-items-center rounded-lg border border-line bg-carbon-900 text-muted transition-colors hover:text-ink sm:grid"
                   onClick={openNewChat}
                   title="Nuevo chat"
                 >
                   <Plus size={15} />
                 </button>
-                <button
+                <button type="button"
                   className="grid size-8 place-items-center rounded-lg border border-line bg-carbon-900 text-muted transition-colors hover:text-ink"
                   onClick={() =>
                     setCommandPanel({
@@ -1648,7 +1648,7 @@ export function SessionsPage() {
                 >
                   <GitBranch size={14} />
                 </button>
-                <button
+                <button type="button"
                   className="grid size-8 place-items-center rounded-lg border border-line bg-carbon-900 text-muted transition-colors hover:border-danger/40 hover:text-danger"
                   onClick={() => setDeleteTarget(selected)}
                   title="Eliminar chat"
@@ -1770,7 +1770,7 @@ export function SessionsPage() {
               <div className="flex items-start gap-2 border-b border-warning/25 bg-warning/10 px-4 py-2 text-[11px] text-warning">
                 <AlertTriangle size={13} className="mt-0.5 shrink-0" />
                 <span className="min-w-0 flex-1 break-words">{notice}</span>
-                <button className="shrink-0 text-warning/70 hover:text-warning" onClick={() => setNotice(null)}>
+                <button type="button" className="shrink-0 text-warning/70 hover:text-warning" onClick={() => setNotice(null)}>
                   <X size={12} />
                 </button>
               </div>
@@ -1858,6 +1858,7 @@ export function SessionsPage() {
 
             <div className="border-t border-line-soft bg-carbon-900/80 px-3 py-3 lg:px-6">
               <div className="mx-auto w-full max-w-3xl">
+                {/* biome-ignore lint/a11y/noStaticElementInteractions: zona de arrastre; la acción principal sigue en el compositor y sus botones. */}
                 <div
                   className={cn(
                     "relative rounded-xl border bg-carbon-950 px-3 py-2.5 transition-colors focus-within:border-violet/60",

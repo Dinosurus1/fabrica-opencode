@@ -223,7 +223,7 @@ export function Layout() {
               <div className="text-[10px] uppercase tracking-[0.14em] text-faint">Console</div>
             </div>
           </div>
-          <button
+          <button type="button"
             className="rounded-md p-1 text-faint hover:bg-carbon-800 hover:text-ink lg:hidden"
             onClick={() => setMobileOpen(false)}
             aria-label="Cerrar menú"
@@ -300,7 +300,7 @@ export function Layout() {
 
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="sticky top-0 z-20 flex min-h-14 items-center gap-3 border-b border-line-soft bg-carbon-950/85 px-4 pt-[env(safe-area-inset-top)] backdrop-blur-md lg:px-6">
-          <button
+          <button type="button"
             className="rounded-md p-1.5 text-muted hover:bg-carbon-800 hover:text-ink lg:hidden"
             onClick={() => setMobileOpen(true)}
             aria-label="Abrir menú"
@@ -339,7 +339,7 @@ export function Layout() {
 
           <div className="ml-auto flex items-center gap-2">
             {health.isError ? (
-              <button
+              <button type="button"
                 onClick={startUpstream}
                 disabled={starting}
                 className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-warning/40 bg-warning/10 px-2.5 text-[11px] font-medium text-warning disabled:opacity-50"
@@ -365,7 +365,7 @@ export function Layout() {
               <span className={cn("size-1.5 rounded-full", healthy ? "bg-success" : "bg-danger")} />
               {healthy ? "Fábrica operativa" : health.isError ? "Fábrica sin conexión" : "Comprobando"}
             </div>
-            <button
+            <button type="button"
               onClick={logout}
               className="grid size-8 place-items-center rounded-lg border border-line bg-carbon-900 text-muted transition-colors hover:text-ink"
               aria-label="Cerrar sesión"

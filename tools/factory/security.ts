@@ -14,7 +14,7 @@
  * conservan regla, archivo y línea.
  */
 
-import { accessSync, constants, existsSync, readdirSync } from "node:fs";
+import { accessSync, constants, existsSync, readdirSync, type Dirent } from "node:fs";
 import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import {
@@ -28,7 +28,7 @@ import {
 } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { FactoryDb, FactoryProfile, ProjectRef } from "./db.js";
-import { redact, runCommand, shellQuote, stripAnsi, tail } from "./exec.js";
+import { redact, runCommand, shellQuote, tail } from "./exec.js";
 import { DEFAULT_MAX_RESULT_BYTES, createPrivateTempDir, readTextFileCapped, removeTempDir, requireStructuredText } from "./temp.js";
 import { fail, ok, type ToolDef } from "./types.js";
 
@@ -68,7 +68,8 @@ interface ScannerResult {
 }
 
 const SCANNER_HINTS: Record<ScannerName, string> = {
-  semgrep: "Instálalo con tu gestor de paquetes o `uv tool install semgrep`.",
+  semgrep:
+    "Instálalo aislado y sin sudo (`uv tool install semgrep` o `pipx install semgrep`), asegúrate de que su binario está en PATH y ejecuta `scripts/fetch-semgrep-packs.sh`.",
   gitleaks: "Instálalo desde el release oficial o el paquete de tu distribución.",
   "osv-scanner": "Instálalo desde el release oficial de OSV-Scanner o el paquete de tu distribución.",
   trivy: "Instálalo desde el release oficial de Trivy o el paquete de tu distribución.",
@@ -192,7 +193,7 @@ function trivyOfflineReady(): boolean {
 
 function findManifest(directory: string, depth = 0): string | null {
   if (depth > 3) return null;
-  let entries;
+  let entries: Dirent[];
   try {
     entries = readdirSync(directory, { withFileTypes: true });
   } catch {
@@ -553,7 +554,6 @@ export async function runSecurityScan(
         const warnings: string[] = [];
 
         for (const name of requested) {
-          const started = Date.now();
           const executable = findExecutable(name);
           if (!executable) {
             const hint = SCANNER_HINTS[name];
@@ -802,7 +802,7 @@ export function createSecurityTools(deps: SecurityToolsDeps): ToolDef[] {
           messageID: String(context.messageID),
           id: String(context.id),
         });
-        if (Object.prototype.hasOwnProperty.call(result, "error")) {
+        if (Object.hasOwn(result, "error")) {
           return fail(String((result as { error: unknown }).error));
         }
         return ok(result);

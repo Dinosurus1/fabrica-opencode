@@ -6,6 +6,7 @@
  */
 
 import { readFile, readdir } from "node:fs/promises";
+import type { Dirent } from "node:fs";
 import { extname, join } from "node:path";
 import { BUILTIN_PROFILE_NAMES } from "./profile-templates.js";
 
@@ -110,7 +111,7 @@ interface WalkState {
 
 async function walk(root: string, state: WalkState, dir = root, depth = 0): Promise<void> {
   if (state.files >= MAX_FILES || depth > MAX_DEPTH) return;
-  let entries;
+  let entries: Dirent[];
   try {
     entries = await readdir(dir, { withFileTypes: true });
   } catch {
@@ -129,7 +130,6 @@ async function walk(root: string, state: WalkState, dir = root, depth = 0): Prom
     if (depth === 0) state.topEntries.add(name);
     state.files += 1;
     const extension = extname(name).toLowerCase();
-    const lower = name.toLowerCase();
     if (CODE_EXTENSIONS.has(extension)) state.codeFiles += 1;
     if (DOC_EXTENSIONS.has(extension)) {
       state.docFiles += 1;

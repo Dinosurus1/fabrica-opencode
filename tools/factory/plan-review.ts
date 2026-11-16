@@ -33,7 +33,7 @@ function extractFinalText(messages: unknown): string {
   if (!Array.isArray(messages)) return "";
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index] as Record<string, unknown> | undefined;
-    if (!message || message.type !== "assistant") continue;
+    if (message?.type !== "assistant") continue;
     const content = Array.isArray(message.content) ? message.content : [];
     const text = content
       .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object")

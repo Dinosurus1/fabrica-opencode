@@ -5,7 +5,6 @@ import { useProject } from "../components/ProjectContext";
 import {
   Badge,
   Button,
-  Card,
   ConfirmDialog,
   EmptyState,
   ErrorState,
@@ -617,7 +616,7 @@ export function ModelsPage() {
             ) : (
               <div className="space-y-1">
                 {profiles.data?.profiles.map((item) => (
-                  <button
+                  <button type="button"
                     key={item.id}
                     className={cn(
                       "w-full rounded-lg border px-3 py-2.5 text-left transition-colors",

@@ -11,7 +11,6 @@
 
 import type {
   AgentInput,
-  AgentRecord,
   ExecutionProfileWithAssignments,
   MamStore,
   ModelInput,

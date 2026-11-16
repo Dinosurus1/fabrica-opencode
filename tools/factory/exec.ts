@@ -53,6 +53,7 @@ function appendCapped(current: string, chunk: Buffer, max: number): string {
 }
 
 export function stripAnsi(text: string): string {
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: quita los códigos ANSI reales del comando.
   return text.replace(/\u001b\[[0-9;]*m/g, "");
 }
 

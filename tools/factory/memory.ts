@@ -117,7 +117,7 @@ function renderSections(sections: SectionMap, history: HistoryEntry[]): string {
   const parts: string[] = [];
   for (const key of keys) {
     const value = sections[key];
-    if (value && value.trim()) parts.push(`## ${key}\n${value.trim()}`);
+    if (value?.trim()) parts.push(`## ${key}\n${value.trim()}`);
   }
   const historySection = (sections["Historial de cambios"] ?? "").trim();
   if (historySection || history.length > 0) {
@@ -157,16 +157,6 @@ function scopeProject(
   return scope === "project"
     ? { scope, projectId: project.projectId, projectPath: project.directory }
     : { scope, projectId: "", projectPath: null };
-}
-
-async function loadMemory(query: QueryFn, id: string): Promise<MemoryRow | null> {
-  const result = await query<MemoryRow>(
-    `SELECT id, scope, project_id, project_path, kind, title, content, tags,
-            importance, pinned, entity_key, doc, related, updated_at
-     FROM memories WHERE id = $1 AND deleted_at IS NULL`,
-    [id],
-  );
-  return result.rows[0] ?? null;
 }
 
 async function findEntity(

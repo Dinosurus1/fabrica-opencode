@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 import type { FactoryDb, ProjectRef } from "./db.js";
 import type { MamRuntime } from "./mam.js";
 import type { PlanStore } from "./plan-db.js";
-import { redact, runCommand, shellQuote, tail } from "./exec.js";
+import { redact, runCommand, shellQuote } from "./exec.js";
 import { worktreeRoot } from "./paths.js";
 import { ok, type ToolDef } from "./types.js";
 

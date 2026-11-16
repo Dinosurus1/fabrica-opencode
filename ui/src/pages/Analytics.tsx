@@ -18,7 +18,7 @@ import { Badge, EmptyState, ErrorState, PageHeader, Section, Spinner, StatCard }
 import { api } from "../lib/api";
 import { formatCompact, formatNumber, formatUsd } from "../lib/format";
 import { rpc } from "../lib/rpc";
-import type { AnalyticsSummary, CatalogModel, ModelHistoryRecord, SessionStats } from "../lib/types";
+import type { AnalyticsSummary, CatalogModel, ModelHistoryRecord } from "../lib/types";
 
 const tooltipStyle = {
   background: "#0f131a",
