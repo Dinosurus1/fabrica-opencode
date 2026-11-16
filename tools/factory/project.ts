@@ -23,11 +23,13 @@ import {
   sep,
 } from "node:path";
 import type { FactoryDb, FactoryProfile, ProjectRef } from "./db.js";
+import { scanScopeChange } from "./scan-scope.js";
 import { fail, looksLikeSecret, ok, type ToolDef } from "./types.js";
 
 export interface ProjectToolsDeps {
   db: FactoryDb;
   resolveProject: (sessionID: string) => Promise<ProjectRef>;
+  permission: { assert: (input: Record<string, unknown>) => Promise<void> };
 }
 
 interface Ecosystem {
@@ -988,6 +990,12 @@ export function createProjectTools(deps: ProjectToolsDeps): ToolDef[] {
           quality: { type: "object", additionalProperties: true },
           notes: { type: "string", maxLength: 4000 },
           verified: { type: "boolean" },
+          confirmed: {
+            type: "boolean",
+            default: false,
+            description:
+              "Solo para cambios que reducen el alcance de seguridad (security.local_findings): exige aprobación humana y el permiso factory.scan_scope.",
+          },
         },
         additionalProperties: false,
       },
@@ -1000,6 +1008,32 @@ export function createProjectTools(deps: ProjectToolsDeps): ToolDef[] {
         const qualityInput = isPlainObject(input.quality) ? input.quality : {};
         if (Object.hasOwn(qualityInput, "policy")) {
           return fail("La política de compuertas se cambia con quality_policy_set y confirmación explícita.");
+        }
+        const securityInput = isPlainObject(qualityInput.security) ? qualityInput.security : {};
+        const currentSecurity = isPlainObject(existing?.quality?.security) ? existing.quality.security : {};
+        const scopeChange = scanScopeChange({
+          current: currentSecurity.local_findings,
+          requested: securityInput.local_findings,
+          confirmed: input.confirmed,
+        });
+        if (!scopeChange.ok) return fail(scopeChange.reason ?? "Cambio de alcance no autorizado.");
+        if (scopeChange.changed) {
+          try {
+            await deps.permission.assert({
+              sessionID: String(context.sessionID),
+              agent: context.agent,
+              source: { type: "tool", messageID: context.messageID, id: context.id },
+              action: "factory.scan_scope",
+              resources: [project.directory],
+              metadata: { tool: "project_profile_set", local_findings: scopeChange.next },
+            });
+          } catch (error) {
+            const detail = error instanceof Error ? error.message : String(error);
+            return fail(
+              `La autorización humana para reducir el alcance de seguridad fue rechazada o no está disponible (${detail}). ` +
+                "El perfil no se modificó.",
+            );
+          }
         }
         const rawCommands = isPlainObject(input.commands) ? input.commands : {};
         const commands: Record<string, string> = {};

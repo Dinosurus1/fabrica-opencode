@@ -86,6 +86,10 @@ permissions:
   - action: factory.baseline
     resource: "*"
     effect: ask
+  # Reducir el alcance del escaneo de seguridad también: siempre pregunta.
+  - action: factory.scan_scope
+    resource: "*"
+    effect: ask
   - action: browser
     resource: "*"
     effect: deny
