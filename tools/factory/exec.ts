@@ -175,7 +175,7 @@ export function runCommand(
 
     const closeStream = () =>
       new Promise<void>((done) => {
-        if (!fileStream || fileStream.closed) {
+        if (!fileStream || fileStream.closed || fileStream.destroyed) {
           done();
           return;
         }

@@ -442,7 +442,11 @@ async function coverageGate(
       changed = parseCoverageOutput([changedResult.stdout, changedResult.stderr].filter(Boolean).join("\n"));
     }
   }
-  const baselineRaw = isPlainObject(profile?.baseline?.coverage) ? profile.baseline.coverage : {};
+  // Solo una baseline aprobada puede relajar el umbral; si no, se evalúa sin ella.
+  const baselineRaw =
+    isBaselineApproved(profile?.baseline) && isPlainObject(profile?.baseline?.coverage)
+      ? profile.baseline.coverage
+      : {};
   const baseline = typeof baselineRaw.total === "number" ? baselineRaw.total : null;
 
   if (result.timedOut || result.error || (result.exitCode !== 0 && total === null)) {
