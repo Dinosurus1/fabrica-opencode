@@ -104,10 +104,62 @@ Dos cambios de comportamiento, con pruebas unitarias:
   captura recortada de 64 KB que se envía al modelo. Un archivo ausente,
   truncado, ilegible o un JSON inválido cuentan como `error`, no como `ok`.
 
-Pruebas: `npm --prefix plugins/factory test` (18 casos: resultado grande,
+Pruebas: `npm --prefix plugins/factory test` (23 casos: resultado grande,
 tope, timeout, código de salida, archivo preexistente, symlink, JSON inválido,
-aprobación de baseline). La integración continua ejecuta tipos y pruebas sin
-PostgreSQL ni OpenCode.
+aprobación de baseline y superficie de escritura). La integración continua
+ejecuta lint, tipos y pruebas sin PostgreSQL ni OpenCode.
+
+## Hallazgos de escáneres al 2026-11-16
+
+Resultado **sin exponer contenido**: se listan archivos y reglas, no valores.
+
+### Gitleaks: 5 hallazgos, 0 en archivos versionados
+
+| Archivo | Estado | Regla | Lectura |
+|---|---|---|---|
+| `service.json` | no versionado, ignorado | `generic-api-key` | Contraseña local del servidor de OpenCode. Es una credencial real, pero no se publica ni está en el historial (`gitleaks git` sin hallazgos). Si ese archivo se compartió alguna vez, hay que rotarla. |
+| `plugins/factory/rules/packs/default.yml` | no versionado, ignorado | `private-key`, `slack-webhook-url` | Fixtures de las reglas de Semgrep descargadas por script; no son credenciales. |
+| `backups/orchestration-20261109-220346/.../default.yml` | no versionado, ignorado | las mismas dos | Copia de seguridad local de los packs. |
+
+Ninguno está en el índice de git. El escaneo del árbol de trabajo los ve porque
+Gitleaks no respeta `.gitignore`.
+
+### Trivy: 14 hallazgos medios, 0 críticos o altos
+
+- **12 = 2 avisos × 3 lockfiles.** `glob@10.5.0`/`13.0.5` (DoS por cancelación
+  incompleta) y `minimatch@9.0.9`/`10.2.5` (DoS por expansión de patrones), ambos
+  transitivos de `@opencode/plugin`. No son dependencias directas ni reciben
+  patrones de un usuario remoto en la fábrica; el impacto práctico es bajo.
+  Solo `plugins/factory/package-lock.json` está versionado; los otros dos
+  lockfiles son de `plugins/opencode-memory` (ignorado) y del backup.
+- **2 = fixture de Slack Webhook** en el pack de Semgrep (mismo caso que
+  Gitleaks), en un directorio ignorado.
+
+### Política propuesta (requiere autorización)
+
+Hoy la compuerta escanea `.` (todo el árbol), así que los archivos locales
+ignorados cuentan como hallazgos del proyecto y mantienen `security` en rojo
+aunque el árbol versionado esté limpio. Propuesta, **no aplicada**:
+
+1. Escanear el **snapshot publicable** (`git archive HEAD`) para el resultado
+   que decide la compuerta.
+2. Escanear el árbol de trabajo en un paso **informativo** aparte, con la lista
+   de archivos afectados y sin contenido, para no perder visibilidad de las
+   copias locales.
+3. Mantener fuera del cómputo los packs descargados y `backups/`, que no se
+   publican por licencia y no son código del proyecto.
+
+Cambia el alcance de la compuerta (qué puede bloquear), así que no se implementa
+sin aprobación explícita. No se añaden exclusiones generales a
+`.gitleaksignore`.
+
+## Semgrep
+
+No está instalado en este equipo (`command not found`); los 10 packs sí están
+vendorizados. La compuerta `security` se queda en `error` porque un escáner
+obligatorio no puede ejecutarse, y así se reporta. Instalación aislada, sin
+`sudo`, en el README §Instalación paso 4 (`uv tool install semgrep`,
+`pipx install semgrep` o un venv propio).
 
 ## Skills de Anthropic (2026-11-10)
 

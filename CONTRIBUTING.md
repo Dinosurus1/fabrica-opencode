@@ -43,6 +43,10 @@ Un buen issue incluye:
 No hay lint ni formateador configurados. Lo que sí se ejecuta:
 
 ```bash
+# Lint de todo el repo (Biome; cubre tools/, plugins/factory y ui/)
+npm ci
+npm run lint
+
 # Plugin y tools de la fábrica (TypeScript)
 cd plugins/factory
 npm ci
@@ -63,9 +67,26 @@ npm run test:e2e
 ```
 
 Estado conocido a la fecha de este documento: `tsc` del plugin termina con
-exit 0, `npm --prefix plugins/factory test` pasa 18 pruebas, Vitest pasa 14
-archivos y 77 pruebas, y el build de `ui/` genera `dist/`. Si una compuerta no
-se puede ejecutar en tu entorno, dilo en el PR: un skip no es un pase.
+exit 0, `npm --prefix plugins/factory test` pasa 23 pruebas, Vitest pasa 14
+archivos y 77 pruebas, el build de `ui/` genera `dist/` y `npm run lint`
+termina con 0 errores y 32 avisos (hooks, claves de lista y non-null). Si una
+compuerta no se puede ejecutar en tu entorno, dilo en el PR: un skip no es un
+pase.
+
+### Reglas de lint
+
+`biome.json` activa el conjunto recomendado con tres ajustes deliberados:
+
+- `style/noNonNullAssertion` desactivado: el código usa `!` tras comprobaciones
+  explícitas y cambiarlo sería ruido sin ganancia.
+- `suspicious/noExplicitAny` desactivado: la frontera con el runtime de OpenCode
+  se tipa como `any` a propósito.
+- `suspicious/noArrayIndexKey` y `correctness/useExhaustiveDependencies` en
+  `warn`: requieren revisión caso por caso y no deben romper el build.
+
+No se usa el formateador de Biome: el repo no tiene formato impuesto y
+reformatear 17k líneas mezclaría cambios. No añadas reglas nuevas en `off` sin
+justificarlo en el PR.
 
 La integración continua (`.github/workflows/ci.yml`) ejecuta los tipos y las
 pruebas del plugin y `npm run check` de la consola en cada push y pull request.

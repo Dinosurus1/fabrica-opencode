@@ -28,17 +28,20 @@ barrera** y de **verificación ausente**:
 |---|---|---|
 | P0 | El archivo `LICENSE` mezclaba los créditos opcionales con el texto MIT | **Corregido** |
 | P1 | `run_gates({mode:"baseline"})` rearma la línea base sin confirmación y desactiva bloqueantes | **Corregido** |
-| P1 | Cero pruebas en `tools/factory/` (32 archivos) y en `plugins/factory/` | **Parcial**: 18 pruebas nuevas |
+| P1 | Cero pruebas en `tools/factory/` (32 archivos) y en `plugins/factory/` | **Parcial**: 23 pruebas nuevas |
 | P1 | Sin CI: ninguna compuerta se ejecuta en el servidor | **Corregido** |
 | P1 | El perfil del proyecto era de un proyecto sintético y su comando de test era inválido | **Corregido** |
 | P1 | Desinstalación y migraciones documentadas solo en parte | **Documentado**; falta decidir si 010 entra en el runner |
 | P1 | La compuerta de seguridad no podía llegar a `pass`: el JSON de Trivy se cortaba a 64 KB | **Corregido**; sigue en `error` por Semgrep ausente |
-| P2 | 10 hallazgos de refuerzo (waivers, permisos de revisores, RPC, rutas, dependencias, escaneo) | Pendiente |
+| P2 | Sin lint configurado: la compuerta `lint` quedaba `skipped` | **Corregido** (Biome) |
+| P2 | 11 hallazgos de refuerzo (waivers, permisos de revisores, RPC, rutas, dependencias, escaneo) | Pendiente |
 | P3 | 7 mejoras de portabilidad, higiene y documentación | Parcial |
 
 La licencia, los textos de comunidad y la experiencia de instalación se
 corrigieron en la primera fase. En la segunda (2026-11-16) se corrigieron
-P1-1, P1-3 y P1-6 con pruebas y CI; P1-2 queda parcialmente cubierto.
+P1-1, P1-3 y P1-6 con pruebas y CI; P1-2 queda parcialmente cubierto. En la
+tercera se añadió lint reproducible, se clasificaron los hallazgos de los
+escáneres y se reforzó la superficie de la línea base.
 
 ## P0 — Licencia
 
@@ -110,9 +113,13 @@ auditoría, `run_gates({mode:"baseline"})` guardó un `test` en `fail` como deud
   baseline no aprobada (hallazgo bajo de la revisión de seguridad).
 - El `gate_run` de una baseline que registra fallos se guarda como `fail` (no
   `pass`) con la lista de fallos, y la baseline conserva el resumen anterior.
-- Pruebas: `tools/factory/baseline-policy.test.ts` (5 casos: check no exige,
+- Pruebas: `tools/factory/baseline-policy.test.ts` (6 casos: check no exige,
   baseline sin/con confirmación, tipos estrictos, aprobación manipulada,
-  estado que no oculta fallos).
+  estado que no oculta fallos y rechazo en la capa de datos) y
+  `baseline-surface.test.ts` (solo `run_gates` expone `baseline`; el contrato
+  incluye `confirmed`; `project_profile_set` no acepta baseline).
+- Defensa en profundidad: `db.setBaseline` valida `assertBaselineApproval`, así
+  que una tool futura no puede escribir una baseline sin aprobación.
 
 **Límite conocido**: este repositorio declara la regla de permiso y confía en
 que el motor de OpenCode la evalúe; su semántica no vive aquí y no se pudo
@@ -140,8 +147,8 @@ ejecución real.
 
 **Estado 2026-11-16 (parcial)**: se añadió un runner sin dependencias nuevas
 (`tsc -p plugins/factory/tsconfig.tests.json` + `node --test`), un script
-`npm test` y 18 pruebas para lo tocado en esta entrega (`exec`, `temp`,
-`baseline-policy`). El resto del núcleo sigue sin cobertura.
+`npm test` y 23 pruebas (`exec`, `temp`, `baseline-policy` y superficie de
+escritura de la baseline). El resto del núcleo sigue sin cobertura.
 
 ### P1-3 · Sin integración continua
 
@@ -365,6 +372,36 @@ compuerta, que es peor que el problema.
 `.gitleaksignore` explícito por proyecto. No se implementó: cambia el alcance
 del escaneo y podría ocultar un secreto real.
 
+**Clasificación al 2026-11-16** (detalle en `SECURITY.md`): los 5 hallazgos de
+Gitleaks están en archivos **ignorados** (1 credencial local del servidor y 4
+fixtures del pack de Semgrep); 0 en archivos versionados. Los 14 de Trivy son
+12 avisos medios de `glob`/`minimatch` transitivos (2 avisos × 3 lockfiles) y 2
+fixtures del pack; solo 4 afectan a un lockfile versionado y ninguno es
+crítico ni alto. La política de separar snapshot publicable y archivos locales
+está propuesta en `SECURITY.md` y **requiere autorización** antes de aplicarse.
+
+### P2-11 · Sin lint configurado (corregido)
+
+**Evidencia**: no había linter ni formateador; la compuerta `lint` del perfil
+quedaba `skipped` y, con la política por defecto, bloqueaba el cierre hasta
+aprobar una baseline.
+
+**Corrección aplicada (2026-11-16)**:
+
+- `package.json` en la raíz con `@biomejs/biome@2.6.8` fijado y scripts
+  `lint`/`lint:fix`; `biome.json` con el conjunto recomendado, el árbol de git
+  como ignore y el formateador desactivado (no se reformatea el repo).
+- Reglas desactivadas a propósito y documentadas en `CONTRIBUTING.md`:
+  `noNonNullAssertion` (89 usos tras comprobaciones) y `noExplicitAny`
+  (frontera con el runtime). En `warn`: `noArrayIndexKey` y
+  `useExhaustiveDependencies`, que exigen revisión caso por caso.
+- 36 errores corregidos: 22 `type="button"`, 6 variables sin tipo, 4 etiquetas
+  asociadas (`htmlFor`/`id`), 2 regex ANSI con supresión puntual justificada,
+  1 asignación en expresión y 4 mejoras de accesibilidad con supresión
+  localizada donde el cambio semántico no era seguro.
+- Sin exclusiones masivas: 0 errores y 32 avisos conocidos (hooks, claves de
+  lista); no hay archivos excluidos del lint salvo los generados.
+
 ## P3 — Higiene y portabilidad
 
 - **P3-1 · Modelos atados a un proveedor.** Los 13 agentes fijan
@@ -442,24 +479,28 @@ No todo son hallazgos. Lo siguiente se leyó y se confirma:
 ## Pruebas ejecutadas
 
 Todas se ejecutaron en esta máquina. La primera tanda, sobre `623ae02` + los
-cambios documentales; la segunda, sobre la corrección de P1-1/P1-6. El único
-cambio en la base es el baseline de `run_gates` de la primera tanda (sin
-aprobación, ya no enmascara nada).
+cambios documentales; la segunda, sobre la corrección de P1-1/P1-6; la tercera,
+sobre el lint y la clasificación de escáneres. El único cambio en la base es el
+baseline de `run_gates` de la primera tanda (sin aprobación, ya no enmascara
+nada) y el perfil del proyecto.
 
 | Comando | Resultado | Limitación |
 |---|---|---|
-| `git status --porcelain` | Limpio | — |
+| `git status --porcelain` | Limpio al empezar y al terminar | — |
+| `npm ci && npm run lint` (Biome) | 0 errores, 32 avisos; 105 archivos; 41 ms | Avisos: 19 claves de lista y 13 dependencias de hooks. |
 | `plugins/factory/node_modules/.bin/tsc -p plugins/factory/tsconfig.json --noEmit` | exit 0 | Solo tipos. |
-| `npm --prefix plugins/factory test` (`tsc -p tsconfig.tests.json` + `node --test`) | 19/19 pruebas; 449 ms | Cubre `exec`, `temp` y `baseline-policy`; no el resto del núcleo. |
-| `npm --prefix ui run check` (`tsc --noEmit` + `vitest run` + `vite build`) | OK: 14 archivos, 77 pruebas, build en 284 ms; bundle principal 287,65 kB | No cubre `tools/factory`. |
+| `npm --prefix plugins/factory test` (`tsc -p tsconfig.tests.json` + `node --test`) | 23/23 pruebas; 454 ms | Cubre `exec`, `temp`, `baseline-policy` y superficie; no el resto del núcleo. |
+| `npm --prefix ui run check` (`tsc --noEmit` + `vitest run` + `vite build`) | OK: 14 archivos, 77 pruebas, build en 338 ms; bundle principal 287,77 kB | No cubre `tools/factory`. |
 | `run_gates({ gates: ["security"] })` antes de la corrección | `error`: `no se pudo parsear la salida JSON` | Trivy con 613 KB de JSON recortado a 64 KB. |
-| `run_gates({ gates: ["security"] })` después de la corrección | Trivy `findings`; 23 hallazgos (5 altos de gitleaks, 4 medios de OSV, 14 medios de Trivy); sigue `error` por `semgrep` ausente | Los altos de gitleaks están en archivos ignorados y documentados. |
-| `run_gates` check completo tras el cambio | 3 pass, 9 skipped, 1 error; `lint` recupera `blocking: true` con «deuda de baseline sin aprobación humana; no se enmascara» | Evidencia en vivo del fail-closed de P1-1. |
+| `run_gates({ gates: ["security"] })` después de la corrección | Trivy `findings`; 23 hallazgos (5 altos de gitleaks, 4 medios de OSV, 14 medios de Trivy); sigue `error` por `semgrep` ausente | Los altos de gitleaks están en archivos ignorados y clasificados en `SECURITY.md`. |
+| `run_gates` check completo (`462bb211`) | 4 pass (lint, typecheck, build, test), 8 skipped, 1 `error` (security); `lint` ya no bloquea | La única compuerta bloqueante es `security`, por Semgrep. |
 | `run_gates({mode:"baseline"})` sin `confirmed` | Rechazado antes de ejecutar compuertas | Prueba unitaria + mensaje de la tool. |
-| `factory_doctor` | 103 `ok`, 7 `warn`, 0 `error`; `schema_version=9`; sin worktrees huérfanos | Los 7 avisos: Semgrep no está en el `PATH` y 6 agentes usan un modelo distinto al del frontmatter porque hay un perfil MAM aplicado. |
-| `gitleaks` (vía `run_gates`) | Solo archivos ignorados: `service.json`, packs, backup | Resultado esperado y documentado. |
-| `osv-scanner` offline (vía `run_gates`) | 4 avisos moderados transitivos | Solo lockfiles del plugin. |
-| `npm --prefix ui run test:e2e` (se ejecutó al configurar `quality.e2e` y se retiró después) | 6/6 pruebas en 37,7 s, con build previo | Usa Chromium del sistema y crea/borra sesiones `E2E …` en el OpenCode local; no se repetirá mientras `quality.e2e` esté vacío. |
+| `run_gates` check con baseline no aprobada (`cc8a98ad`) | `lint` recuperó `blocking: true` con «deuda de baseline sin aprobación humana; no se enmascara» | Evidencia en vivo del fail-closed de P1-1. |
+| `factory_doctor` | 103 `ok`, 7 `warn`, 0 `error`; `schema_version=9`; sin worktrees huérfanos | 7 avisos: Semgrep ausente y 6 agentes con modelo de perfil MAM aplicado. |
+| `gitleaks` (vía `run_gates`) | 5 hallazgos, todos en archivos ignorados | 0 en el árbol versionado. |
+| `osv-scanner` offline (vía `run_gates`) | 4 avisos medios transitivos | Solo `plugins/factory/package-lock.json`. |
+| `trivy` offline | 14 medios: 12 CVEs (`glob`/`minimatch`) + 2 fixtures; 0 críticos/altos | Clasificados en `SECURITY.md`. |
+| `npm --prefix ui run test:e2e` (se ejecutó al configurar `quality.e2e` y se retiró después) | 6/6 pruebas en 37,7 s, con build previo | Usa Chromium del sistema y crea/borra sesiones `E2E …`; no se repite mientras `quality.e2e` esté vacío. |
 | Cobertura | **No ejecutada** | No hay comando de cobertura en el perfil. |
 | Migraciones 010 | **No ejecutadas** | Requieren PostgreSQL real y aprobación; no se tocó la base. |
 
@@ -486,9 +527,11 @@ Sobre el `gate_run` `cc8a98ad` (iteración 3):
      `1d32530`.
   2. Acciones de CI en tags mayores mutables; aceptado y documentado (P3-8).
 
-Tras el último commit (`1d32530`), `tsc` y las 19 pruebas se volvieron a
-ejecutar en verde. No se repitió la compuerta completa: el resultado esperado es
-idéntico (pass en tipos/build/test; `error` en seguridad por Semgrep ausente).
+Tras el último commit de esa fase (`1d32530`), `tsc` y las 19 pruebas se
+volvieron a ejecutar en verde. No se repitió la compuerta completa: el resultado
+esperado es idéntico (pass en tipos/build/test; `error` en seguridad por Semgrep
+ausente). En la tercera fase se ejecutaron lint, 23 pruebas y `ui check` sobre
+el árbol final.
 
 ## Licencias y terceros
 
@@ -561,7 +604,27 @@ idéntico (pass en tipos/build/test; `error` en seguridad por Semgrep ausente).
 17. `README.md`, `CONTRIBUTING.md` y `SECURITY.md`: semántica nueva, comandos
     de prueba y qué cubre el CI.
 
+**Fase de lint y clasificación (tercera entrega, 2026-11-16)**:
+
+18. `package.json`, `package-lock.json` y `biome.json` en la raíz: Biome 2.6.8
+    fijado, reglas acotadas y documentadas, formateador desactivado.
+19. 36 errores de lint corregidos sin cambiar comportamiento: `type="button"`
+    en 22 botones, 6 variables sin tipo, 4 etiquetas asociadas, bucles y
+    accesibilidad; supresiones puntuales justificadas donde el cambio no era
+    seguro.
+20. Código muerto eliminado (funciones e imports sin uso) y `Object.hasOwn`
+    en lugar de `hasOwnProperty`.
+21. `tools/factory/db.ts`: `assertBaselineApproval` en la capa de datos; una
+    tool futura no puede escribir una baseline sin aprobación.
+22. Pruebas nuevas: `baseline-surface.test.ts` (solo `run_gates` expone
+    `baseline`) y el caso de rechazo en datos (23 en total).
+23. `.github/workflows/ci.yml`: job de lint con `npm ci && npm run lint`.
+24. `README.md`, `CONTRIBUTING.md`, `SECURITY.md` y el hint de Semgrep del
+    doctor: comandos de instalación aislada, reglas de lint y clasificación de
+    los hallazgos de escáneres.
+
 No se modificaron migraciones ni datos, ni la configuración global de OpenCode.
+
 El único cambio en PostgreSQL es el perfil del proyecto (fase 1).
 
 ## Recomendaciones no implementadas (y por qué)
@@ -571,12 +634,15 @@ El único cambio en PostgreSQL es el perfil del proyecto (fase 1).
 | 1 | Exigir `confirmed` en waivers de `task_close` | Cambia el flujo de cierre documentado. |
 | 2 | Verificar el agente en `review_submit` | Requiere conocer la API de contexto y probarlo con sesiones reales. |
 | 3 | Permisos restrictivos en sesiones de revisores | Cambio de comportamiento en `review_run`; hay que validar que los revisores sigan pudiendo leer. |
-| 4 | Pruebas del resto de `tools/factory` | Hay runner y 18 casos; falta cubrir paths, severidad, ruteo, presupuesto y MAM. |
+| 4 | Pruebas del resto de `tools/factory` | Hay runner y 23 casos; falta cubrir paths, severidad, ruteo, presupuesto y MAM. |
 | 5 | Restringir `/api/repo/status` a raíces permitidas | Cambio funcional en la consola; conviene decidir la lista de raíces. |
 | 6 | Automatizar la migración 010 en el runner | Ya está documentada como manual; moverla al runner cambia el arranque del plugin y requiere probarla con una base real. |
 | 7 | Tags, releases y `CHANGELOG.md` | Decisión editorial del mantenedor. |
 | 8 | Sustituir `opencode-go` en los 13 agentes por un perfil neutro | Cambia la configuración por defecto de todos los agentes. |
-| 9 | Instalar Semgrep en este equipo | Es un binario del sistema; requiere consentimiento y no se instala solo. |
+| 9 | Instalar Semgrep y aprobar una baseline | Requieren una persona: instalación de software en el equipo y el permiso `factory.baseline`. Los comandos están en el README. |
+| 10 | Cambiar el alcance del escaneo de seguridad (snapshot publicable) | Reduce la cobertura de la compuerta sobre archivos locales; aplicarlo requiere tu autorización (ver `SECURITY.md`). |
+| 11 | Fijar las acciones de CI a un SHA | Mejora pendiente; con `contents: read` y sin secretos el riesgo es bajo (P3-8). |
+| 12 | Activar `noArrayIndexKey` y `useExhaustiveDependencies` como error | Requiere revisar 32 casos de hooks y claves de lista, con riesgo de cambios de comportamiento. |
 ## Fuera de alcance
 
 - Repetir el E2E, cobertura, mutación o rendimiento.

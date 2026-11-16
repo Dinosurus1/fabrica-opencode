@@ -42,8 +42,10 @@ La fábrica vive en `~/.config/opencode/` y se compone de:
   propuesta de aprobación por severidad y rondas agotadas.
 - `opencode.example.json`: plantilla de configuración sin claves ni rutas
   personales.
-- `.github/workflows/ci.yml`: tipos, pruebas unitarias del plugin y build de la
-  consola en GitHub Actions, sin PostgreSQL ni OpenCode.
+- `.github/workflows/ci.yml`: tipos, pruebas unitarias del plugin, lint y build de
+  la consola en GitHub Actions, sin PostgreSQL ni OpenCode.
+- `biome.json` y `package.json` en la raíz: lint de desarrollo (Biome); no son
+  necesarios para ejecutar la fábrica.
 
 La idea: cada tarea pasa por compuertas deterministas, revisores independientes
 y un cierre con evidencia. El orquestador no puede aprobar su propio trabajo ni
@@ -72,7 +74,11 @@ paralelo.
 - **OpenCode V2** (probado con `2.2.5`).
 - **PostgreSQL + pgvector** para la memoria y las tablas de la fábrica.
 - **Node.js 20+** y `npm` para las dependencias del plugin.
-- Escáneres opcionales: **Semgrep**, **Gitleaks**, **OSV-Scanner** y **Trivy**.
+- Escáneres: **Gitleaks**, **OSV-Scanner** y **Trivy**; **Semgrep** es necesario
+  para que la compuerta `security` pueda llegar a `pass`. Se instalan aparte, sin
+  `sudo`; el detalle está en [Instalación](#instalación).
+- **Biome** solo para contribuir: es una dependencia de desarrollo de la raíz
+  (`npm ci && npm run lint`), no se usa al ejecutar la fábrica.
 - Opcional: PHP/Composer si vas a trabajar con repos PHP.
 - Para cerrar tareas: `opencode-memory` o tablas `memories`/`capture_state`
   compatibles. No se incluye en este repositorio; ver `THIRD-PARTY.md`. Sin
@@ -161,9 +167,26 @@ cd ~/.config/opencode/plugins/factory
 npm ci
 ```
 
-### 4. Packs de Semgrep
+### 4. Semgrep y sus packs
 
-Los packs no se versionan por su licencia. Descárgalos con:
+El binario de Semgrep no se instala solo y la compuerta `security` queda en
+`error` si falta. Instálalo de forma aislada, sin `sudo`:
+
+```bash
+# opción A: uv (recomendada si ya usas uv)
+uv tool install semgrep
+
+# opción B: pipx
+pipx install semgrep
+
+# opción C: entorno virtual propio
+python3 -m venv ~/.local/share/semgrep-venv
+~/.local/share/semgrep-venv/bin/pip install semgrep
+```
+
+Comprueba que `semgrep --version` funciona en la misma sesión que arranca
+OpenCode (si usas la opción C, añade `~/.local/share/semgrep-venv/bin` al
+`PATH`). Después descarga los packs, que no se versionan por su licencia:
 
 ```bash
 cd ~/.config/opencode
@@ -593,6 +616,12 @@ Detalles:
   resultados JSON de Semgrep, OSV y Trivy se escriben en un archivo temporal
   privado (0700/0600, tope de 64 MB, borrado al terminar): nunca se parsea una
   captura recortada y un archivo ausente o ilegible cuenta como `error`.
+- La compuerta `lint` usa el comando del perfil. En este repositorio es
+  `npm run lint` (Biome sobre `tools/`, `plugins/factory/` y `ui/`); Biome es una
+  dependencia de desarrollo de la raíz y no se usa al ejecutar la fábrica.
+- Si un repo no define `lint` y la política lo marca bloqueante, el `skipped`
+  bloquea el cierre: se aprueba una baseline o se ajusta la política con
+  `quality_policy_set`. No se usa la baseline para fingir que existe lint.
 
 ## Informe de cierre, tokens y coste
 
@@ -668,10 +697,11 @@ Si el problema no está aquí, abre un issue con el resultado de `factory_doctor
 | La consola devuelve `401` | Falta `OPENCODE_PASSWORD` o `service.json`, o la contraseña no es la del servidor de OpenCode | Configurar la contraseña del servidor; la del login de la consola es otra variable. |
 | La consola no pide login | No hay contraseña configurada | Definir `FACTORY_UI_PASSWORD` o `FACTORY_UI_REQUIRE_AUTH=1`. |
 | La consola no arranca en `4173` | El puerto ya está ocupado (dev y producción usan el mismo) | Parar el otro proceso o cambiar `FACTORY_UI_PORT`. |
-| Semgrep aparece como `missing` | Los packs no se descargan solos por su licencia | Ejecutar `scripts/fetch-semgrep-packs.sh` (requiere red). Sin packs la compuerta no es `pass`. |
+| Semgrep aparece como `missing` | El binario no está en `PATH`; los packs tampoco se descargan solos | Instalarlo aislado (`uv tool install semgrep` o `pipx install semgrep`, sin `sudo`), comprobar `semgrep --version` en la sesión que arranca OpenCode y ejecutar `scripts/fetch-semgrep-packs.sh`. |
+| `lint` queda `skipped` y bloquea el cierre | El perfil del proyecto no define comando de lint y la política lo considera bloqueante | Definir el comando con `project_profile_set`; en este repo es `npm run lint`. No se aprueba una baseline para ocultar la ausencia de lint. |
 | `run_gates` rechaza `mode: "baseline"` | Falta `confirmed: true` o el humano rechazó la autorización `factory.baseline` | Pedir aprobación explícita. La línea base no se modifica sin ella y la deuda previa no se enmascara. |
 | La compuerta de seguridad da `error` con `sin resultado estructurado legible` | El escáner no escribió su JSON, superó el tope de 64 MB, faltó espacio en el temporal o murió por timeout | Un resultado ausente o ilegible es `error`, nunca `pass`. Ejecutar el escáner a mano y revisar `/tmp` y los permisos. |
-| La compuerta de seguridad marca secretos que no están versionados | `gitleaks` escanea el árbol de trabajo, no el índice, y encuentra copias locales ignoradas | Comportamiento actual (ver P2-10 en `docs/open-source-audit.md`): limpia o mueve esas copias, o usa un `.gitleaksignore`. |
+| La compuerta de seguridad marca secretos que no están versionados | `gitleaks` escanea el árbol de trabajo, no el índice, y encuentra copias locales ignoradas | Comportamiento actual (P2-10): limpia o mueve esas copias. La política para separar snapshot publicable y archivos locales está en `SECURITY.md` y requiere autorización. |
 | `run_gates` falla en `test` con `Vitest failed to find the current suite` | El perfil del proyecto apunta a un comando de test que no es el del repo | En este repo: `npm --prefix ui run test`. Corregir el comando con `project_profile_set`. |
 | Worktrees huérfanos o con `.git` roto | Una tarea se interrumpió | `plan_resume` y `factory_doctor` los detectan; la limpieza final es manual. |
 | Cobertura en PHP aparece como `skipped` | No hay Xdebug ni PCOV | Instalar la extensión o aceptar el skip documentado. |
