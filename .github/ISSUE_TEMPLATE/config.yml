@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Vulnerabilidad de seguridad
+    url: https://github.com/Dinosurus1/fabrica-opencode/blob/main/SECURITY.md
+    about: No abras un issue público para vulnerabilidades; sigue el procedimiento.
+  - name: Servicios profesionales
+    url: https://github.com/Dinosurus1/fabrica-opencode/blob/main/COMMERCIAL.md
+    about: Instalación, integración, formación, mantenimiento y soporte.
+  - name: Cómo contribuir
+    url: https://github.com/Dinosurus1/fabrica-opencode/blob/main/CONTRIBUTING.md
+    about: Convenciones, pruebas y proceso de pull request.
