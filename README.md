@@ -186,7 +186,9 @@ python3 -m venv ~/.local/share/semgrep-venv
 
 Comprueba que `semgrep --version` funciona en la misma sesión que arranca
 OpenCode (si usas la opción C, añade `~/.local/share/semgrep-venv/bin` al
-`PATH`). Después descarga los packs, que no se versionan por su licencia:
+`PATH`). La fábrica busca el binario en `PATH` y también en `~/.local/bin` y
+`~/bin`, que es donde lo dejan `uv` y `pipx`. Después descarga los packs, que no
+se versionan por su licencia:
 
 ```bash
 cd ~/.config/opencode
@@ -622,6 +624,11 @@ Detalles:
 - La compuerta `lint` usa el comando del perfil. En este repositorio es
   `npm run lint` (Biome sobre `tools/`, `plugins/factory/` y `ui/`); Biome es una
   dependencia de desarrollo de la raíz y no se usa al ejecutar la fábrica.
+- La compuerta de seguridad separa hallazgos **publicables** (índice y cambios
+  pendientes) de **locales** (ignorados por git). Por defecto ambos bloquean;
+  `quality.security.local_findings: "report"` hace que los locales solo se
+  reporten, y cambiarlo exige aprobación humana (`factory.scan_scope`). Ver
+  `SECURITY.md` §Alcance del escaneo.
 - Si un repo no define `lint` y la política lo marca bloqueante, el `skipped`
   bloquea el cierre: se aprueba una baseline o se ajusta la política con
   `quality_policy_set`. No se usa la baseline para fingir que existe lint.

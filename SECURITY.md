@@ -104,14 +104,36 @@ Dos cambios de comportamiento, con pruebas unitarias:
   captura recortada de 64 KB que se envía al modelo. Un archivo ausente,
   truncado, ilegible o un JSON inválido cuentan como `error`, no como `ok`.
 
-Pruebas: `npm --prefix plugins/factory test` (23 casos: resultado grande,
+Pruebas: `npm --prefix plugins/factory test` (32 casos: resultado grande,
 tope, timeout, código de salida, archivo preexistente, symlink, JSON inválido,
-aprobación de baseline y superficie de escritura). La integración continua
-ejecuta lint, tipos y pruebas sin PostgreSQL ni OpenCode.
+aprobación de baseline, superficie de escritura, resolución de binarios en
+`~/.local/bin` y clasificación publicable/local con su política). La integración
+continua ejecuta lint, tipos y pruebas sin PostgreSQL ni OpenCode.
 
 ## Hallazgos de escáneres al 2026-11-16
 
 Resultado **sin exponer contenido**: se listan archivos y reglas, no valores.
+
+### Semgrep: 5 hallazgos
+
+Instalado con `uv tool install semgrep` (1.185.0, aislado en
+`~/.local/share/uv/tools/semgrep`, sin `sudo`) y ejecutado con los 10 packs
+vendorizados y `rules/semgrep.yml`.
+
+| Archivo | Severidad | Regla | Lectura |
+|---|---|---|---|
+| `tools/factory/exec.ts:129` | alta | `spawn-shell-true` | `spawn(command, { shell: true })` es el diseño de `runCommand`: ejecuta el comando que el humano aprueba con `permission.assert` y los valores interpolados pasan por `shellQuote`. Riesgo aceptado de diseño, **no un fallo explotable por sí solo**; requiere decisión: excepción revisada o refactor a argv. |
+| `tools/factory/paths.ts:151` | media | `detect-non-literal-regexp` | El glob se construye carácter a carácter con `escapeRegExp`; los comodines se traducen a `[^/]*`. Falso positivo. |
+| `ui/src/lib/handoff.ts:103` | media | `detect-non-literal-regexp` | El nombre de sección pasa por `escapeRegExp` y viene de una lista fija. Falso positivo. |
+| `ui/src/components/sessions/Forms.tsx:105` | media | `detect-non-literal-regexp` | `new RegExp(field.pattern)` valida un formulario del servidor local; el patrón no es del usuario remoto. Riesgo bajo. |
+| `ui/src/pages/Memory.tsx:618` | media | `raw-html-format` | Falso positivo sobre JSX (`<p>…</p>`); no hay `dangerouslySetInnerHTML` en la consola. |
+
+Los 6 hallazgos medios de `.github/workflows/ci.yml`
+(`github-actions-mutable-action-tag`) se corrigieron fijando
+`actions/checkout` y `actions/setup-node` al commit SHA de v4.4.0.
+
+Total de la compuerta al 2026-11-16: 27 hallazgos; **12 publicables y 15
+locales**.
 
 ### Gitleaks: 5 hallazgos, 0 en archivos versionados
 
@@ -135,31 +157,49 @@ Gitleaks no respeta `.gitignore`.
 - **2 = fixture de Slack Webhook** en el pack de Semgrep (mismo caso que
   Gitleaks), en un directorio ignorado.
 
-### Política propuesta (requiere autorización)
+## Alcance del escaneo: publicable frente a local
 
-Hoy la compuerta escanea `.` (todo el árbol), así que los archivos locales
-ignorados cuentan como hallazgos del proyecto y mantienen `security` en rojo
-aunque el árbol versionado esté limpio. Propuesta, **no aplicada**:
+La compuerta clasifica cada hallazgo por ruta:
 
-1. Escanear el **snapshot publicable** (`git archive HEAD`) para el resultado
-   que decide la compuerta.
-2. Escanear el árbol de trabajo en un paso **informativo** aparte, con la lista
-   de archivos afectados y sin contenido, para no perder visibilidad de las
-   copias locales.
-3. Mantener fuera del cómputo los packs descargados y `backups/`, que no se
-   publican por licencia y no son código del proyecto.
+- **Publicable**: está en el índice (`git ls-files`) o es un cambio pendiente
+  (`git status --porcelain`, incluidos los archivos nuevos sin `git add`). No
+  depende de `HEAD`, así que cubre lo confirmado y lo pendiente.
+- **Local**: no aparece en ninguno de los dos; son archivos ignorados por git
+  (secretos locales, backups, packs descargados).
 
-Cambia el alcance de la compuerta (qué puede bloquear), así que no se implementa
-sin aprobación explícita. No se añaden exclusiones generales a
+Se escanea el árbol de trabajo una sola vez; la clasificación filtra la
+decisión. Si no se puede construir el conjunto publicable (git falla, la salida
+supera 8 MB o el humano deniega el acceso al índice), **todo se trata como
+publicable** y se bloquea de más, nunca de menos.
+
+### Política exacta
+
+`quality.security.local_findings`:
+
+| Valor | Efecto |
+|---|---|
+| `block` (por defecto) | Todos los hallazgos cuentan. Un alto local bloquea, como hasta ahora. |
+| `report` | Solo los publicables deciden el bloqueo. Los locales se cuentan y se listan por archivo y regla en la evidencia, sin contenido, y no bloquean. |
+
+Cambiarla es una reducción del alcance bloqueante y **requiere autorización
+humana**: `project_profile_set` exige `confirmed: true` y pide el permiso
+`factory.scan_scope` (declarado `ask` en `agents/factory.md`). Sin esa
+autorización el perfil no se modifica. No se añaden exclusiones generales a
 `.gitleaksignore`.
+
+**Efecto de activar `report` hoy**: los 15 hallazgos locales dejarían de
+bloquear, pero quedaría **1 alto publicable** (`spawn-shell-true` en
+`exec.ts`) que seguiría bloqueando `security`. Es decir, `report` no basta para
+cerrar la tarea; el alto necesita una decisión explícita.
 
 ## Semgrep
 
-No está instalado en este equipo (`command not found`); los 10 packs sí están
-vendorizados. La compuerta `security` se queda en `error` porque un escáner
-obligatorio no puede ejecutarse, y así se reporta. Instalación aislada, sin
-`sudo`, en el README §Instalación paso 4 (`uv tool install semgrep`,
-`pipx install semgrep` o un venv propio).
+Instalado en este equipo de forma aislada con `uv tool install semgrep` (sin
+`sudo`). El binario queda en `~/.local/bin`, que no siempre está en el `PATH`
+del servicio: la fábrica también lo busca en `~/.local/bin` y `~/bin`, y usa la
+ruta absoluta al construir el comando. Los 10 packs se descargan con
+`scripts/fetch-semgrep-packs.sh`. Si el binario falta, la compuerta `security`
+se queda en `error` y así se reporta.
 
 ## Skills de Anthropic (2026-11-10)
 
