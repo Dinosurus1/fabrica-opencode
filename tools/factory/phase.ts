@@ -11,7 +11,7 @@ import type { FactoryDb, FactoryProfile, ProjectRef } from "./db.js";
 import type { PlanStore } from "./plan-db.js";
 import { isSensitiveTask, slugify } from "./paths.js";
 import { MODELS, routeReview, sameFamily } from "./routing.js";
-import { runCommand, shellQuote } from "./exec.js";
+import { runArgv } from "./exec.js";
 import { fail, ok, type ToolDef } from "./types.js";
 
 export interface PhaseToolsDeps {
@@ -50,7 +50,7 @@ async function waitWithTimeout(runtime: any, sessionID: string, timeoutMs: numbe
 }
 
 async function worktreeIsValid(path: string, cwd: string): Promise<boolean> {
-  const result = await runCommand(`git -C ${shellQuote(path)} rev-parse --is-inside-work-tree`, cwd, 10_000);
+  const result = await runArgv(["git", "-C", path, "rev-parse", "--is-inside-work-tree"], cwd, 10_000);
   return result.exitCode === 0 && result.stdout.trim() === "true";
 }
 
@@ -60,7 +60,7 @@ async function resolveBase(project: ProjectRef, profile: FactoryProfile | null):
     ? String((configured as Record<string, unknown>).baseBranch)
     : "main";
   for (const candidate of [preferred, "main", "master"]) {
-    const result = await runCommand(`git rev-parse --verify --quiet ${shellQuote(`refs/heads/${candidate}`)}`, project.directory, 10_000);
+    const result = await runArgv(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${candidate}`], project.directory, 10_000);
     if (result.exitCode === 0) return candidate;
   }
   return "HEAD~1";
@@ -139,8 +139,8 @@ export function createPhaseTools(deps: PhaseToolsDeps): ToolDef[] {
           result: null,
         });
         await deps.db.setTaskAuthorModel(project.projectId, phaseTask.id, authorModel);
-        const diff = await runCommand(`git diff ${shellQuote(base)}...HEAD --`, project.directory, 60_000);
-        const changed = await runCommand(`git diff --name-only ${shellQuote(base)}...HEAD --`, project.directory, 20_000);
+        const diff = await runArgv(["git", "diff", `${base}...HEAD`, "--"], project.directory, 60_000);
+        const changed = await runArgv(["git", "diff", "--name-only", `${base}...HEAD`, "--"], project.directory, 20_000);
         const diffText = diff.exitCode === 0 ? diff.stdout.slice(0, 100_000) : "";
         const changedText = changed.exitCode === 0 ? changed.stdout.trim() : "";
         const gateDetails = (Array.isArray(gate.gates) ? gate.gates : [])
@@ -330,7 +330,7 @@ export function createPhaseTools(deps: PhaseToolsDeps): ToolDef[] {
         const plan = await deps.planStore.getPlan(project.projectId, planId);
         if (!plan) return fail("El plan no existe.");
         const tasks = await deps.planStore.listPlanTasks(planId);
-        const worktrees = await runCommand("git worktree list --porcelain", project.directory, 20_000);
+        const worktrees = await runArgv(["git", "worktree", "list", "--porcelain"], project.directory, 20_000);
         const known = new Set(
           worktrees.exitCode === 0
             ? worktrees.stdout.split(/\r?\n/).filter((line) => line.startsWith("worktree ")).map((line) => line.slice("worktree ".length).trim())

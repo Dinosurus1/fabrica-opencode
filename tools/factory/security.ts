@@ -27,7 +27,7 @@ import {
 } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { FactoryDb, FactoryProfile, ProjectRef } from "./db.js";
-import { redact, runCommand, shellQuote, tail } from "./exec.js";
+import { displayArgv, redact, runArgv, tail } from "./exec.js";
 import { DEFAULT_MAX_RESULT_BYTES, createPrivateTempDir, readTextFileCapped, removeTempDir, requireStructuredText } from "./temp.js";
 import { findExecutable } from "./binaries.js";
 import { classifyFinding, parseGitStatusZ, publishablePaths, type FindingScope } from "./scan-scope.js";
@@ -184,8 +184,8 @@ async function publishableFileSet(
     return null;
   }
   const [tracked, status] = await Promise.all([
-    runCommand(commands[0]!, root, 20_000, options),
-    runCommand(commands[1]!, root, 20_000, options),
+    runArgv(["git", "ls-files", "-z"], root, 20_000, options),
+    runArgv(["git", "status", "--porcelain", "-z", "--untracked-files=all"], root, 20_000, options),
   ]);
   if (tracked.exitCode !== 0 || status.exitCode !== 0) return null;
   if (tracked.stdoutBytes >= 8 * 1024 * 1024 || status.stdoutBytes >= 8 * 1024 * 1024) return null;
@@ -313,30 +313,54 @@ function scannerCommand(
     executable: string;
     gitleaksReportPath?: string;
   },
-): { command: string; network: ScannerResult["network"]; config?: string; skip?: string } {
+): { argv: string[]; network: ScannerResult["network"]; config?: string; skip?: string } {
   switch (name) {
     case "semgrep": {
       const semgrep = semgrepConfig(options.profile, options.mode);
       if (semgrep.configs.length === 0) {
         return {
-          command: "",
+          argv: [],
           network: "none",
           skip: "No hay reglas Semgrep locales disponibles.",
         };
       }
-      const configs = semgrep.configs.map((config) => `--config ${shellQuote(config)}`).join(" ");
       return {
-        command: `${shellQuote(options.executable)} scan --json --quiet --metrics=off --disable-version-check --max-target-bytes 1000000 ${configs} ${shellQuote(target)}`,
+        argv: [
+          options.executable,
+          "scan",
+          "--json",
+          "--quiet",
+          "--metrics=off",
+          "--disable-version-check",
+          "--max-target-bytes",
+          "1000000",
+          ...semgrep.configs.flatMap((config) => ["--config", config]),
+          target,
+        ],
         network: semgrep.network,
         config: semgrep.label,
       };
     }
     case "gitleaks": {
       if (!options.gitleaksReportPath) {
-        return { command: "", network: "none", skip: "Falta la ruta temporal para el informe de gitleaks." };
+        return { argv: [], network: "none", skip: "Falta la ruta temporal para el informe de gitleaks." };
       }
       return {
-        command: `${shellQuote(options.executable)} dir ${shellQuote(target)} --no-banner --log-level error --redact --report-format json --report-path ${shellQuote(options.gitleaksReportPath)} --exit-code 0`,
+        argv: [
+          options.executable,
+          "dir",
+          target,
+          "--no-banner",
+          "--log-level",
+          "error",
+          "--redact",
+          "--report-format",
+          "json",
+          "--report-path",
+          options.gitleaksReportPath,
+          "--exit-code",
+          "0",
+        ],
         network: "none",
         config: "default",
       };
@@ -344,21 +368,32 @@ function scannerCommand(
     case "osv-scanner": {
       if (!findManifest(target)) {
         return {
-          command: "",
+          argv: [],
           network: "none",
           skip: "No hay lockfile/manifiesto de dependencias compatible en el target.",
         };
       }
       if (options.mode === "offline" && !osvOfflineReady()) {
         return {
-          command: "",
+          argv: [],
           network: "none",
           skip: "Sin base offline de OSV; prepara la caché con `osv-scanner scan source --offline --download-offline-databases -r <repo>`.",
         };
       }
       const offline = options.mode === "offline";
       return {
-        command: `${shellQuote(options.executable)} scan source ${offline ? "--offline --offline-vulnerabilities" : ""} --format json --verbosity error -r ${shellQuote(target)}`,
+        argv: [
+          options.executable,
+          "scan",
+          "source",
+          ...(offline ? ["--offline", "--offline-vulnerabilities"] : []),
+          "--format",
+          "json",
+          "--verbosity",
+          "error",
+          "-r",
+          target,
+        ],
         network: offline ? "none" : "api",
         config: offline ? "offline-db" : "api",
       };
@@ -366,7 +401,7 @@ function scannerCommand(
     case "trivy": {
       if (options.mode === "offline" && !options.trivyDbReady) {
         return {
-          command: "",
+          argv: [],
           network: "none",
           skip: "Sin DB local de Trivy; prepara la caché con `trivy fs --download-db-only`.",
         };
@@ -374,7 +409,20 @@ function scannerCommand(
       const scanners = options.includeIac ? "vuln,secret,misconfig" : "vuln,secret";
       const skipUpdate = options.mode === "offline" || options.trivyDbReady;
       return {
-        command: `${shellQuote(options.executable)} fs --format json --scanners ${scanners} --quiet ${skipUpdate ? "--skip-db-update" : ""} --offline-scan --timeout 10m ${shellQuote(target)}`,
+        argv: [
+          options.executable,
+          "fs",
+          "--format",
+          "json",
+          "--scanners",
+          scanners,
+          "--quiet",
+          ...(skipUpdate ? ["--skip-db-update"] : []),
+          "--offline-scan",
+          "--timeout",
+          "10m",
+          target,
+        ],
         network: skipUpdate ? "none" : "db-download",
         config: skipUpdate ? "local-db" : "db-download",
       };
@@ -650,14 +698,14 @@ export async function runSecurityScan(
                 id: String(context.id),
               },
               action: "shell",
-              resources: [plan.command],
-              save: [plan.command],
+              resources: [displayArgv(plan.argv)],
+              save: [displayArgv(plan.argv)],
               metadata: { tool: "security_scan", scanner: name, mode: effectiveMode },
             });
 
             const timeout = name === "trivy" ? 600_000 : 300_000;
-            const result = await runCommand(
-              plan.command,
+            const result = await runArgv(
+              plan.argv,
               project.directory,
               timeout,
               resultFile

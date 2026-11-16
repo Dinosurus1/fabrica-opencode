@@ -13,7 +13,7 @@
  */
 
 import type { FactoryDb, FactoryProfile, ProjectRef, ReviewUsage, TokenUsage } from "./db.js";
-import { runCommand, shellQuote } from "./exec.js";
+import { runArgv } from "./exec.js";
 import { getCurrentBranch, getProtectedBranches } from "./git.js";
 import { fail, looksLikeSecret, ok, type ToolDef } from "./types.js";
 import { captureUsage, emptyUsage, type SessionUsageSnapshot, type UsageDeps } from "./usage.js";
@@ -181,14 +181,14 @@ async function resolveBaseBranch(cwd: string, profile: FactoryProfile | null): P
   const configured = typeof git.baseBranch === "string" ? git.baseBranch.trim() : "";
   if (configured) return configured;
   for (const candidate of ["main", "master", "develop"]) {
-    const result = await runCommand(
-      `git rev-parse --verify --quiet ${shellQuote(`refs/heads/${candidate}`)}`,
+    const result = await runArgv(
+      ["git", "rev-parse", "--verify", "--quiet", `refs/heads/${candidate}`],
       cwd,
       10_000,
     );
     if (result.exitCode === 0) return candidate;
   }
-  const parent = await runCommand("git rev-parse --verify --quiet HEAD~1", cwd, 10_000);
+  const parent = await runArgv(["git", "rev-parse", "--verify", "--quiet", "HEAD~1"], cwd, 10_000);
   return parent.exitCode === 0 ? "HEAD~1" : null;
 }
 
@@ -199,13 +199,12 @@ async function resolveBaseBranch(cwd: string, profile: FactoryProfile | null): P
  */
 async function assessSecurityFromDiff(cwd: string, profile: FactoryProfile | null): Promise<SecurityAssessment> {
   const base = await resolveBaseBranch(cwd, profile);
-  const range = base ? `${shellQuote(base)}...HEAD` : "HEAD";
   const [names, diff, working, workingNames, untracked] = await Promise.all([
-    runCommand(`git diff --name-only ${range} --`, cwd, 20_000),
-    runCommand(`git diff -U0 ${range} --`, cwd, 20_000),
-    runCommand("git diff -U0 HEAD --", cwd, 20_000),
-    runCommand("git diff --name-only HEAD --", cwd, 15_000),
-    runCommand("git ls-files --others --exclude-standard", cwd, 15_000),
+    runArgv(base ? ["git", "diff", "--name-only", `${base}...HEAD`, "--"] : ["git", "diff", "--name-only", "HEAD", "--"], cwd, 20_000),
+    runArgv(base ? ["git", "diff", "-U0", `${base}...HEAD`, "--"] : ["git", "diff", "-U0", "HEAD", "--"], cwd, 20_000),
+    runArgv(["git", "diff", "-U0", "HEAD", "--"], cwd, 20_000),
+    runArgv(["git", "diff", "--name-only", "HEAD", "--"], cwd, 15_000),
+    runArgv(["git", "ls-files", "--others", "--exclude-standard"], cwd, 15_000),
   ]);
 
   const files = new Set<string>();
@@ -220,9 +219,9 @@ async function assessSecurityFromDiff(cwd: string, profile: FactoryProfile | nul
   // Repositorio con un solo commit y sin rama base reconocible: se audita el
   // commit completo en vez de declarar que no hay cambios.
   if (!base && files.size === 0) {
-    const show = await runCommand("git show --format= --unified=0 HEAD --", cwd, 20_000);
+    const show = await runArgv(["git", "show", "--format=", "--unified=0", "HEAD", "--"], cwd, 20_000);
     if (show.exitCode === 0) diffText = show.stdout;
-    const tracked = await runCommand("git ls-files", cwd, 15_000);
+    const tracked = await runArgv(["git", "ls-files"], cwd, 15_000);
     if (tracked.exitCode === 0) {
       for (const line of tracked.stdout.split(/\r?\n/)) if (line.trim()) files.add(line.trim());
     }

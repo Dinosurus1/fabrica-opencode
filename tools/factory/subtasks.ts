@@ -31,7 +31,7 @@ import {
 } from "./budget.js";
 import { activeMode, selectModel, type ModelSelection, type WorkMode } from "./model-selection.js";
 import type { BudgetReservationResult } from "./mam-db.js";
-import { runCommand, shellQuote, tail } from "./exec.js";
+import { displayArgv, runArgv, tail } from "./exec.js";
 import { captureUsage, emptyUsage, type SessionUsageSnapshot, type UsageDeps } from "./usage.js";
 import { fail, ok, type ToolDef } from "./types.js";
 
@@ -78,24 +78,25 @@ function configuredBaseBranch(profile: FactoryProfile | null): string {
 async function resolveBaseBranch(cwd: string, profile: FactoryProfile | null): Promise<string> {
   const configured = configuredBaseBranch(profile);
   for (const candidate of [configured, "main", "master"]) {
-    const exists = await runCommand(
-      `git rev-parse --verify --quiet ${shellQuote(`refs/heads/${candidate}`)}`,
+    const exists = await runArgv(
+      ["git", "rev-parse", "--verify", "--quiet", `refs/heads/${candidate}`],
       cwd,
       10_000,
     );
     if (exists.exitCode === 0) return candidate;
   }
-  const parent = await runCommand("git rev-parse --verify --quiet HEAD~1", cwd, 10_000);
+  const parent = await runArgv(["git", "rev-parse", "--verify", "--quiet", "HEAD~1"], cwd, 10_000);
   return parent.exitCode === 0 ? "HEAD~1" : "HEAD";
 }
 
 async function git(
   deps: SubtaskToolsDeps,
   context: { sessionID: string; agent: string; messageID: string; id: string },
-  command: string,
+  argv: readonly string[],
   cwd: string,
   timeout = 60_000,
 ) {
+  const command = displayArgv(argv);
   await deps.permission.assert({
     sessionID: String(context.sessionID),
     agent: context.agent,
@@ -105,7 +106,7 @@ async function git(
     save: [command],
     metadata: { tool: "subtask" },
   });
-  return runCommand(command, cwd, timeout);
+  return runArgv(argv, cwd, timeout);
 }
 
 function extractFinalText(messages: unknown): string {
@@ -160,7 +161,7 @@ async function ensureCommitted(
   title: string,
   filesOwned: readonly string[],
 ): Promise<void> {
-  const status = await runCommand("git status --porcelain --untracked-files=all", worktree, 20_000);
+  const status = await runArgv(["git", "status", "--porcelain", "--untracked-files=all"], worktree, 20_000);
   if (status.exitCode !== 0) throw new Error("No se pudo leer git status del worktree.");
   if (!status.stdout.trim()) return;
   const changed = status.stdout
@@ -182,20 +183,20 @@ async function ensureCommitted(
     save: [],
     metadata: { tool: "subtask_run", branch, reason: "implementer dejó cambios sin commit" },
   });
-  const add = await runCommand(`git add -- ${allowed.map(shellQuote).join(" ")}`, worktree, 60_000);
+  const add = await runArgv(["git", "add", "--", ...allowed], worktree, 60_000);
   if (add.exitCode !== 0) throw new Error(`git add falló: ${tail(add.stderr || add.stdout, 500)}`);
   const message = `chore: subtask ${title}`.slice(0, 300);
-  const commit = await runCommand(`git commit -m ${shellQuote(message)}`, worktree, 120_000);
+  const commit = await runArgv(["git", "commit", "-m", message], worktree, 120_000);
   if (commit.exitCode !== 0) throw new Error(`git commit falló: ${tail(commit.stderr || commit.stdout, 500)}`);
 }
 
 async function changedFiles(cwd: string, base: string): Promise<string[]> {
-  const baseDiff = await runCommand(`git diff --name-only ${shellQuote(base)}...HEAD --`, cwd, 20_000);
+  const baseDiff = await runArgv(["git", "diff", "--name-only", `${base}...HEAD`, "--"], cwd, 20_000);
   const changed = baseDiff.exitCode === 0
     ? baseDiff.stdout
-    : (await runCommand("git diff --name-only HEAD --", cwd, 20_000)).stdout;
-  const worktreeDiff = await runCommand("git diff --name-only HEAD --", cwd, 20_000);
-  const untracked = await runCommand("git ls-files --others --exclude-standard", cwd, 20_000);
+    : (await runArgv(["git", "diff", "--name-only", "HEAD", "--"], cwd, 20_000)).stdout;
+  const worktreeDiff = await runArgv(["git", "diff", "--name-only", "HEAD", "--"], cwd, 20_000);
+  const untracked = await runArgv(["git", "ls-files", "--others", "--exclude-standard"], cwd, 20_000);
   return [...new Set(
     [changed, worktreeDiff.exitCode === 0 ? worktreeDiff.stdout : "", untracked.exitCode === 0 ? untracked.stdout : ""]
       .join("\n")
@@ -228,8 +229,8 @@ async function getWorktree(
     return { error: "El worktree está fuera de ~/.local/share/opencode/worktrees/<proyecto>/." };
   }
   if (existsSync(worktree)) {
-    const valid = await runCommand(
-      `git -C ${shellQuote(worktree)} rev-parse --is-inside-work-tree`,
+    const valid = await runArgv(
+      ["git", "-C", worktree, "rev-parse", "--is-inside-work-tree"],
       project.directory,
       15_000,
     );
@@ -239,27 +240,27 @@ async function getWorktree(
   } else {
     mkdirSync(dirname(worktree), { recursive: true });
     const base = await resolveBaseBranch(project.directory, profile);
-    const branchExists = await runCommand(
-      `git show-ref --verify --quiet ${shellQuote(`refs/heads/${branch}`)}`,
+    const branchExists = await runArgv(
+      ["git", "show-ref", "--verify", "--quiet", `refs/heads/${branch}`],
       project.directory,
       15_000,
     );
-    const command = branchExists.exitCode === 0
-      ? `git worktree add ${shellQuote(worktree)} ${shellQuote(branch)}`
-      : `git worktree add -b ${shellQuote(branch)} ${shellQuote(worktree)} ${shellQuote(base)}`;
-    const added = await git(deps, context, command, project.directory, 120_000);
+    const argv = branchExists.exitCode === 0
+      ? ["git", "worktree", "add", worktree, branch]
+      : ["git", "worktree", "add", "-b", branch, worktree, base];
+    const added = await git(deps, context, argv, project.directory, 120_000);
     if (added.exitCode !== 0) {
       return { error: tail(added.stderr || added.stdout || "git worktree add falló", 800) };
     }
   }
-  const current = await runCommand("git branch --show-current", worktree, 15_000);
+  const current = await runArgv(["git", "branch", "--show-current"], worktree, 15_000);
   if (current.exitCode !== 0) return { error: "El worktree no es un repositorio git válido." };
   if (current.stdout.trim() !== branch) {
-    const exists = await runCommand(`git show-ref --verify --quiet ${shellQuote(`refs/heads/${branch}`)}`, worktree, 15_000);
-    const command = exists.exitCode === 0
-      ? `git switch ${shellQuote(branch)}`
-      : `git switch -c ${shellQuote(branch)}`;
-    const switched = await git(deps, context, command, worktree, 30_000);
+    const exists = await runArgv(["git", "show-ref", "--verify", "--quiet", `refs/heads/${branch}`], worktree, 15_000);
+    const argv = exists.exitCode === 0
+      ? ["git", "switch", branch]
+      : ["git", "switch", "-c", branch];
+    const switched = await git(deps, context, argv, worktree, 30_000);
     if (switched.exitCode !== 0) return { error: tail(switched.stderr || switched.stdout || "git switch falló", 500) };
   }
   return { worktree, branch };
@@ -561,7 +562,7 @@ async function runOne(
     const filesBefore = await changedFiles(worktree, base);
     if (filesBefore.length === 0) throw new Error("El implementer no cambió archivos.");
     const outside = filesOutsideOwned(filesBefore, task.filesOwned);
-    const headBefore = await runCommand("git rev-parse --short HEAD", worktree, 15_000);
+    const headBefore = await runArgv(["git", "rev-parse", "--short", "HEAD"], worktree, 15_000);
     const commitBefore = headBefore.exitCode === 0 ? headBefore.stdout.trim() : null;
     if (outside.length > 0) {
       // No se commitea nada si hay archivos fuera de alcance: el reintento
@@ -606,13 +607,13 @@ async function runOne(
       id: String(context.id),
     }, worktree, branch, task.title, task.filesOwned);
 
-    const status = await runCommand("git status --porcelain", worktree, 20_000);
+    const status = await runArgv(["git", "status", "--porcelain"], worktree, 20_000);
     if (status.exitCode !== 0) throw new Error("No se pudo leer git status del worktree.");
     if (status.stdout.trim()) {
       throw new Error("El worktree sigue con cambios sin commit después del cierre controlado.");
     }
     const files = filesBefore;
-    const commitResult = await runCommand("git rev-parse --short HEAD", worktree, 15_000);
+    const commitResult = await runArgv(["git", "rev-parse", "--short", "HEAD"], worktree, 15_000);
     const commit = commitResult.exitCode === 0 ? commitResult.stdout.trim() : null;
     const result = { summary, files, commit, session_id: sessionID, worktree, branch, usage };
     if (budgetError) {
@@ -1070,8 +1071,8 @@ export function createSubtaskTools(deps: SubtaskToolsDeps): ToolDef[] {
         ) as Record<string, string>;
 
         const base = await resolveBaseBranch(task.worktree, profile);
-        const filesResult = await runCommand(`git diff --name-only ${shellQuote(base)}...HEAD --`, task.worktree, 20_000);
-        const diffResult = await runCommand(`git diff ${shellQuote(base)}...HEAD --`, task.worktree, 30_000);
+        const filesResult = await runArgv(["git", "diff", "--name-only", `${base}...HEAD`, "--"], task.worktree, 20_000);
+        const diffResult = await runArgv(["git", "diff", `${base}...HEAD`, "--"], task.worktree, 30_000);
         const changed = filesResult.exitCode === 0 ? filesResult.stdout.trim() : "";
         const diffFull = diffResult.exitCode === 0 ? diffResult.stdout : "";
         const diffTruncated = diffFull.length > 60_000;
@@ -1257,38 +1258,44 @@ export function createSubtaskTools(deps: SubtaskToolsDeps): ToolDef[] {
             return fail(`Falta la revisión ${role} aprobada.`);
           }
         }
-        const dirty = await runCommand("git status --porcelain", task.worktree, 20_000);
+        const dirty = await runArgv(["git", "status", "--porcelain"], task.worktree, 20_000);
         if (dirty.exitCode !== 0 || dirty.stdout.trim()) return fail("El worktree de la tarea tiene cambios sin commit.");
         const profile = await deps.db.getProfile(project.projectId);
         const base = await resolveBaseBranch(task.worktree, profile);
         const files = await changedFiles(task.worktree, base);
         const outside = filesOutsideOwned(files, task.filesOwned);
         if (outside.length > 0) return fail(`La rama toca archivos fuera de files_owned: ${outside.join(", ")}.`);
-        const mainStatus = await runCommand("git status --porcelain", project.directory, 20_000);
+        const mainStatus = await runArgv(["git", "status", "--porcelain"], project.directory, 20_000);
         if (mainStatus.exitCode !== 0 || mainStatus.stdout.trim()) return fail("El checkout principal tiene cambios sin commit; no se integra.");
         const integration = `factory/integration/${slugify(project.name)}`;
-        const current = await runCommand("git branch --show-current", project.directory, 15_000);
+        const current = await runArgv(["git", "branch", "--show-current"], project.directory, 15_000);
         if (current.exitCode !== 0) return fail("No se pudo leer la rama principal.");
         if (current.stdout.trim() !== integration) {
-          const exists = await runCommand(`git show-ref --verify --quiet ${shellQuote(`refs/heads/${integration}`)}`, project.directory, 15_000);
-          const command = exists.exitCode === 0
-            ? `git switch ${shellQuote(integration)}`
-            : `git switch -c ${shellQuote(integration)} ${shellQuote(base)}`;
-          const switched = await git(deps, context, command, project.directory, 30_000);
+          const exists = await runArgv(["git", "show-ref", "--verify", "--quiet", `refs/heads/${integration}`], project.directory, 15_000);
+          const argv = exists.exitCode === 0
+            ? ["git", "switch", integration]
+            : ["git", "switch", "-c", integration, base];
+          const switched = await git(deps, context, argv, project.directory, 30_000);
           if (switched.exitCode !== 0) return fail(`No se pudo cambiar a ${integration}: ${tail(switched.stderr || switched.stdout || "", 500)}`);
         }
         const merge = await git(
           deps,
           context,
-          `git merge --no-ff ${shellQuote(task.branch)} -m ${shellQuote(`merge: ${task.title}`)}`,
+          ["git", "merge", "--no-ff", task.branch, "-m", `merge: ${task.title}`],
           project.directory,
           120_000,
         );
         if (merge.exitCode !== 0) {
-          await runCommand("git merge --abort", project.directory, 30_000);
-          return fail(`Conflicto al fusionar ${task.branch}; se abortó. ${tail(merge.stderr || merge.stdout, 800)}`);
+          // Rollback de un merge que inició esta tool: se ejecuta siempre, sin
+          // una aprobación nueva que podría denegarse y dejar el repo en
+          // conflicto. No es una operación destructiva nueva.
+          const abort = await runArgv(["git", "merge", "--abort"], project.directory, 30_000);
+          const abortText = abort.exitCode === 0
+            ? "se abortó"
+            : `no se pudo abortar (${tail(abort.stderr || abort.stdout || "", 300)})`;
+          return fail(`Conflicto al fusionar ${task.branch}; ${abortText}. ${tail(merge.stderr || merge.stdout, 800)}`);
         }
-        const commit = await runCommand("git rev-parse --short HEAD", project.directory, 15_000);
+        const commit = await runArgv(["git", "rev-parse", "--short", "HEAD"], project.directory, 15_000);
         await deps.planStore.updatePlanTask(planId, taskId, {
           status: "merged",
           finishedAt: new Date().toISOString(),

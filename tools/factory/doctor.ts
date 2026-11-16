@@ -17,7 +17,7 @@ import { findExecutable } from "./binaries.js";
 import type { FactoryDb, ProjectRef } from "./db.js";
 import type { MamRuntime } from "./mam.js";
 import type { PlanStore } from "./plan-db.js";
-import { redact, runCommand, shellQuote } from "./exec.js";
+import { redact, runArgv } from "./exec.js";
 import { worktreeRoot } from "./paths.js";
 import { ok, type ToolDef } from "./types.js";
 
@@ -272,7 +272,7 @@ export function createDoctorTools(deps: DoctorDeps): ToolDef[] {
 
         if (deps.planStore) {
           try {
-            const worktrees = await runCommand("git worktree list --porcelain", project.directory, 15_000);
+            const worktrees = await runArgv(["git", "worktree", "list", "--porcelain"], project.directory, 15_000);
             const known = new Set(
               worktrees.exitCode === 0
                 ? worktrees.stdout.split(/\r?\n/)
@@ -296,8 +296,8 @@ export function createDoctorTools(deps: DoctorDeps): ToolDef[] {
             const broken: typeof registered = [];
             for (const task of registered) {
               if (!task.worktree || !existsSync(task.worktree)) continue;
-              const valid = await runCommand(
-                `git -C ${shellQuote(task.worktree)} rev-parse --is-inside-work-tree`,
+              const valid = await runArgv(
+                ["git", "-C", task.worktree, "rev-parse", "--is-inside-work-tree"],
                 project.directory,
                 10_000,
               );
@@ -396,7 +396,7 @@ export function createDoctorTools(deps: DoctorDeps): ToolDef[] {
             add(`scanner:${scanner}`, "warn", "no está en PATH");
             continue;
           }
-          const result = await runCommand(`${shellQuote(executable)} --version`, project.directory, 5_000);
+          const result = await runArgv([executable, "--version"], project.directory, 5_000);
           add(
             `scanner:${scanner}`,
             result.exitCode === 0 ? "ok" : "warn",

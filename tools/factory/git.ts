@@ -15,8 +15,8 @@
 
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { FactoryDb, FactoryProfile, ProjectRef } from "./db.js";
-import { runCommand, shellQuote, tail } from "./exec.js";
-import { slugify } from "./paths.js";
+import { displayArgv, runArgv, tail } from "./exec.js";
+import { isSafeBranchName, slugify } from "./paths.js";
 import { fail, looksLikeSecret, ok, type ToolDef } from "./types.js";
 
 export interface GitToolsDeps {
@@ -27,6 +27,9 @@ export interface GitToolsDeps {
 
 const DEFAULT_PROTECTED = ["main", "master", "develop"];
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// Base de `git switch -c`: permite refs normales y `HEAD~1`, pero nunca algo
+// que empiece por `-` (inyección de opciones) ni con espacios.
+const SAFE_GIT_REF = /^[A-Za-z0-9][A-Za-z0-9._/~^-]*$/;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -46,16 +49,16 @@ export function getProtectedBranches(profile: FactoryProfile | null): string[] {
 }
 
 export async function getCurrentBranch(cwd: string): Promise<string | null> {
-  const result = await runCommand("git rev-parse --abbrev-ref HEAD", cwd, 15_000);
+  const result = await runArgv(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd, 15_000);
   if (result.exitCode !== 0) return null;
   return result.stdout.trim() || null;
 }
 
 export async function getChangedFiles(cwd: string): Promise<string[]> {
   const [changed, untracked, tracked] = await Promise.all([
-    runCommand("git diff --name-only HEAD --", cwd, 15_000),
-    runCommand("git ls-files --others --exclude-standard", cwd, 15_000),
-    runCommand("git ls-files", cwd, 15_000),
+    runArgv(["git", "diff", "--name-only", "HEAD", "--"], cwd, 15_000),
+    runArgv(["git", "ls-files", "--others", "--exclude-standard"], cwd, 15_000),
+    runArgv(["git", "ls-files"], cwd, 15_000),
   ]);
   const lines = [
     ...(changed.exitCode === 0 ? changed.stdout.split(/\r?\n/) : []),
@@ -66,7 +69,7 @@ export async function getChangedFiles(cwd: string): Promise<string[]> {
 }
 
 async function branchExists(cwd: string, branch: string): Promise<boolean> {
-  const result = await runCommand(`git show-ref --verify --quiet ${shellQuote(`refs/heads/${branch}`)}`, cwd, 15_000);
+  const result = await runArgv(["git", "show-ref", "--verify", "--quiet", `refs/heads/${branch}`], cwd, 15_000);
   return result.exitCode === 0;
 }
 
@@ -78,9 +81,10 @@ async function switchToBranch(
   create: boolean,
   base?: string,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
-  const command = create
-    ? `git switch -c ${shellQuote(branch)}${base ? ` ${shellQuote(base)}` : ""}`
-    : `git switch ${shellQuote(branch)}`;
+  const argv = create
+    ? ["git", "switch", "-c", branch, ...(base ? [base] : [])]
+    : ["git", "switch", branch];
+  const command = displayArgv(argv);
   await deps.permission.assert({
     sessionID: String(context.sessionID),
     agent: context.agent,
@@ -90,7 +94,7 @@ async function switchToBranch(
     save: [command],
     metadata: { tool: "git_branch" },
   });
-  const result = await runCommand(command, project.directory, 30_000);
+  const result = await runArgv(argv, project.directory, 30_000);
   if (result.exitCode !== 0) {
     return { ok: false, error: tail(result.stderr || result.stdout || "git switch falló", 500) };
   }
@@ -133,6 +137,14 @@ export function createGitTools(deps: GitToolsDeps): ToolDef[] {
         if (protectedBranches.includes(target)) {
           return fail(`La rama "${target}" está protegida. Usa una rama de tarea no protegida.`);
         }
+        if (!isSafeBranchName(target)) {
+          return fail(`La rama "${target}" no es un nombre seguro.`);
+        }
+        const base =
+          typeof input.base === "string" && input.base.trim() ? input.base.trim() : undefined;
+        if (base && !SAFE_GIT_REF.test(base)) {
+          return fail(`La base "${base}" no es una referencia git segura.`);
+        }
         if (target === current) {
           return ok({ branch: current, created: false, protectedBranches });
         }
@@ -143,7 +155,7 @@ export function createGitTools(deps: GitToolsDeps): ToolDef[] {
           agent: context.agent,
           messageID: String(context.messageID),
           id: String(context.id),
-        }, !exists, typeof input.base === "string" ? input.base.trim() : undefined);
+        }, !exists, base);
         if (!switched.ok) return fail(switched.error);
 
         return ok({
@@ -184,6 +196,9 @@ export function createGitTools(deps: GitToolsDeps): ToolDef[] {
         if (!current) return fail("No se pudo determinar la rama actual; ¿es un repositorio git?");
 
         const requestedBranch = typeof input.branch === "string" ? input.branch.trim() : "";
+        if (requestedBranch && !isSafeBranchName(requestedBranch)) {
+          return fail(`La rama "${requestedBranch}" no es un nombre seguro.`);
+        }
         if (protectedBranches.includes(current)) {
           if (!requestedBranch) {
             return fail(
@@ -246,18 +261,18 @@ export function createGitTools(deps: GitToolsDeps): ToolDef[] {
           metadata: { tool: "git_commit", branch: current, files },
         });
 
-        const addCommand = files.length > 0 ? `git add -- ${files.map(shellQuote).join(" ")}` : "git add -u";
-        const addResult = await runCommand(addCommand, project.directory, 60_000);
+        const addArgv = files.length > 0 ? ["git", "add", "--", ...files] : ["git", "add", "-u"];
+        const addResult = await runArgv(addArgv, project.directory, 60_000);
         if (addResult.exitCode !== 0) {
           return fail(`git add falló: ${tail(addResult.stderr || addResult.stdout, 500)}`);
         }
 
-        const commitResult = await runCommand(`git commit -m ${shellQuote(message)}`, project.directory, 120_000);
+        const commitResult = await runArgv(["git", "commit", "-m", message], project.directory, 120_000);
         if (commitResult.exitCode !== 0) {
           return fail(`git commit falló: ${tail(commitResult.stderr || commitResult.stdout, 800)}`);
         }
 
-        const hashResult = await runCommand("git rev-parse HEAD", project.directory, 15_000);
+        const hashResult = await runArgv(["git", "rev-parse", "HEAD"], project.directory, 15_000);
         const commit = hashResult.exitCode === 0 ? hashResult.stdout.trim() : null;
         return ok({
           committed: true,
