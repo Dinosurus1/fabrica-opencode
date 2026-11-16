@@ -6,7 +6,7 @@
  */
 
 import assert from "node:assert/strict";
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -32,6 +32,18 @@ test("ignora archivos sin permiso de ejecución y nombres ausentes", async () =>
     assert.equal(executableIn([dir], "no-ejecutable"), null);
     assert.equal(executableIn([dir], "otro"), null);
     assert.equal(executableIn([], "cualquiera"), null);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("no acepta directorios ni entradas relativas del PATH", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "factory-exec-path-"));
+  try {
+    const directory = join(dir, "semgrep");
+    await mkdir(directory, { recursive: true });
+    assert.equal(executableIn([dir], "semgrep"), null);
+    assert.equal(executableIn(["relative-bin"], "semgrep"), null);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

@@ -21,7 +21,7 @@ import {
   baselineRunStatus,
   isBaselineApproved,
 } from "./baseline-policy.js";
-import { parseLocalFindingsPolicy } from "./scan-scope.js";
+import { blockingFindings, parseLocalFindingsPolicy } from "./scan-scope.js";
 import { extractFindings, type Finding } from "./checks.js";
 import { evaluateCoverage, getCoverageConfig, parseCoverageOutput, parseCoverageReport } from "./coverage.js";
 import { runCommand, shellQuote, tail, type CommandResult } from "./exec.js";
@@ -81,6 +81,8 @@ interface GateResult {
   metrics?: Record<string, unknown>;
   new_findings?: number;
   debt_findings?: number;
+  /** Hallazgos que bloquean, calculados sobre el conjunto completo (no el recorte). */
+  blockingCount?: number;
 }
 
 interface GateContext {
@@ -303,6 +305,7 @@ async function securityGate(
     project,
     { target: ".", mode, scanners },
     context,
+    { fullFindings: true },
   );
   if ("error" in result) {
     return {
@@ -337,6 +340,19 @@ async function securityGate(
   // En `report`, un hallazgo local no entra en la decisión de la compuerta.
   const considered = policy === "report" ? allFindings.filter((finding) => finding.scope !== "local") : allFindings;
   const findings = considered.slice(0, 50);
+  // La decisión se calcula sobre TODO el conjunto, no sobre el recorte de 50
+  // que se guarda en `gate_runs`.
+  const severityPolicy = policyFor(profile).severity;
+  const blockingSeverities = new Set(
+    Object.entries(severityPolicy)
+      .filter(([, blocks]) => blocks)
+      .map(([severity]) => severity),
+  );
+  const normalized = considered.map((finding) => ({
+    ...finding,
+    scope: finding.scope === "local" ? ("local" as const) : ("publishable" as const),
+  }));
+  const blockingCount = blockingFindings(normalized, policy, blockingSeverities).length;
   const scopeCounts = isPlainObject(result.scope_counts) ? result.scope_counts : {};
   const localCount = typeof scopeCounts.local === "number" ? scopeCounts.local : localFindings.length;
   const publishableCount = typeof scopeCounts.publishable === "number" ? scopeCounts.publishable : considered.length;
@@ -375,10 +391,11 @@ async function securityGate(
     blocking: false,
     applicable: true,
     findings,
+    blockingCount,
     evidence: `${String(result.summary ?? `modo ${mode}`)}${scopeText}${warningText}${errorText}`.slice(0, 800),
     duration_ms: Date.now() - started,
     skipped_reason: allSkipped ? skippedReasons.join(" · ").slice(0, 500) : null,
-    metrics: { local_findings_policy: policy, publishable: publishableCount, local: localCount },
+    metrics: { local_findings_policy: policy, publishable: publishableCount, local: localCount, blocking: blockingCount },
     network: scannersResult.map((scanner) => isPlainObject(scanner)
       ? { scanner: scanner.scanner, network: scanner.network, config: scanner.config, status: scanner.status }
       : { scanner: "?" }),
@@ -835,7 +852,9 @@ function applyPolicy(result: GateResult, policy: ReturnType<typeof policyFor>): 
     return { ...result, blocking: result.applicable ? (policy.blocking[result.gate] ?? false) : false };
   }
   if (result.gate === "security") {
-    const severe = result.findings.some((finding) => policy.severity[finding.severity] === true);
+    const severe = typeof result.blockingCount === "number"
+      ? result.blockingCount > 0
+      : result.findings.some((finding) => policy.severity[finding.severity] === true);
     return { ...result, blocking: (policy.blocking.security ?? false) && severe };
   }
   return { ...result, blocking: policy.blocking[result.gate] ?? false };

@@ -14,7 +14,7 @@
  * conservan regla, archivo y línea.
  */
 
-import { accessSync, constants, existsSync, readdirSync, type Dirent } from "node:fs";
+import { accessSync, constants, existsSync, readdirSync, statSync, type Dirent } from "node:fs";
 import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import {
@@ -164,9 +164,12 @@ export function userBinDirectories(home = homedir()): string[] {
 /** Busca un ejecutable en una lista de directorios, en orden. */
 export function executableIn(directories: readonly string[], name: string): string | null {
   for (const directory of directories) {
-    if (!directory) continue;
+    // Solo rutas absolutas: una entrada relativa del PATH se resolvería contra
+    // el directorio del proyecto y podría ejecutar un archivo no deseado.
+    if (!directory || !isAbsolute(directory)) continue;
     const candidate = join(directory, name);
     try {
+      if (!statSync(candidate).isFile()) continue;
       accessSync(candidate, constants.X_OK);
       return candidate;
     } catch {
@@ -582,6 +585,7 @@ export async function runSecurityScan(
   project: ProjectRef,
   input: { target?: unknown; scanners?: unknown; mode?: unknown },
   context: SecurityScanContext,
+  options: { fullFindings?: boolean } = {},
 ): Promise<SecurityScanOutcome> {
   const failScan = (message: string): { error: string } => ({ error: message });
         let target: string;
@@ -802,14 +806,16 @@ export async function runSecurityScan(
           },
           { publishable: 0, local: 0 },
         );
-        const findings = scopedFindings.slice(0, 50);
+        // La compuerta necesita el conjunto completo para decidir; la tool que
+        // habla con el modelo se queda con los 50 más graves.
+        const findings = options.fullFindings ? scopedFindings : scopedFindings.slice(0, 50);
 
         const available = results.filter((result) => result.status !== "missing").map((result) => result.scanner);
         const missing = results.filter((result) => result.status === "missing").map((result) => result.scanner);
         const skipped = results.filter((result) => result.status === "skipped").map((result) => result.scanner);
         const errors = results.filter((result) => result.status === "error" || result.status === "timeout");
         const complete = results.every((result) => result.status === "ok" || result.status === "findings");
-        const counts = findings.reduce<Record<string, number>>((accumulator, finding) => {
+        const counts = scopedFindings.reduce<Record<string, number>>((accumulator, finding) => {
           accumulator[finding.severity] = (accumulator[finding.severity] ?? 0) + 1;
           return accumulator;
         }, {});
