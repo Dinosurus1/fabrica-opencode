@@ -30,6 +30,7 @@ import { fileURLToPath } from "node:url";
 import type { FactoryDb, FactoryProfile, ProjectRef } from "./db.js";
 import { redact, runCommand, shellQuote, tail } from "./exec.js";
 import { DEFAULT_MAX_RESULT_BYTES, createPrivateTempDir, readTextFileCapped, removeTempDir, requireStructuredText } from "./temp.js";
+import { classifyFinding, parseGitStatusZ, publishablePaths, type FindingScope } from "./scan-scope.js";
 import { fail, ok, type ToolDef } from "./types.js";
 
 export interface SecurityToolsDeps {
@@ -51,6 +52,8 @@ interface SecurityFinding {
   line: number | null;
   rule: string;
   message: string;
+  /** Publicable (índice o pendiente) o solo local (ignorado por git). */
+  scope?: FindingScope;
 }
 
 interface ScannerResult {
@@ -150,9 +153,17 @@ function severityFromScore(value: unknown): Severity {
   return "unknown";
 }
 
-function findExecutable(name: string): string | null {
-  const path = process.env.PATH ?? "";
-  for (const directory of path.split(delimiter)) {
+/**
+ * Directorios donde `uv`, `pipx` y otras instalaciones de usuario dejan sus
+ * shims. Se consultan después del `PATH`, sin ejecutarse si no existen.
+ */
+export function userBinDirectories(home = homedir()): string[] {
+  return [join(home, ".local", "bin"), join(home, "bin")];
+}
+
+/** Busca un ejecutable en una lista de directorios, en orden. */
+export function executableIn(directories: readonly string[], name: string): string | null {
+  for (const directory of directories) {
     if (!directory) continue;
     const candidate = join(directory, name);
     try {
@@ -163,6 +174,53 @@ function findExecutable(name: string): string | null {
     }
   }
   return null;
+}
+
+function findExecutable(name: string): string | null {
+  const pathDirectories = (process.env.PATH ?? "").split(delimiter).filter(Boolean);
+  return executableIn([...pathDirectories, ...userBinDirectories()], name);
+}
+
+/**
+ * Rutas que se publicarían: lo indexado más los cambios pendientes (incluidos
+ * los archivos nuevos sin `git add`). Si git falla, devuelve `null` y quien
+ * llama trata todo como publicable: se bloquea de más, nunca de menos.
+ */
+async function publishableFileSet(
+  deps: SecurityToolsDeps,
+  context: { sessionID: string; agent: string; messageID: string; id: string },
+  root: string,
+): Promise<Set<string> | null> {
+  const options = { maxCaptureBytes: 8 * 1024 * 1024 };
+  const commands = [
+    "git ls-files -z",
+    "git status --porcelain -z --untracked-files=all",
+  ];
+  try {
+    for (const command of commands) {
+      await deps.permission.assert({
+        sessionID: context.sessionID,
+        agent: context.agent,
+        source: { type: "tool", messageID: context.messageID, id: context.id },
+        action: "shell",
+        resources: [command],
+        metadata: { tool: "security_scan", purpose: "publishable-scope" },
+      });
+    }
+  } catch {
+    // Sin autorización para leer el índice, se asume todo publicable.
+    return null;
+  }
+  const [tracked, status] = await Promise.all([
+    runCommand(commands[0]!, root, 20_000, options),
+    runCommand(commands[1]!, root, 20_000, options),
+  ]);
+  if (tracked.exitCode !== 0 || status.exitCode !== 0) return null;
+  if (tracked.stdoutBytes >= 8 * 1024 * 1024 || status.stdoutBytes >= 8 * 1024 * 1024) return null;
+  return publishablePaths({
+    tracked: tracked.stdout.split("\u0000"),
+    pending: parseGitStatusZ(status.stdout),
+  });
 }
 
 function cacheRoot(): string {
@@ -279,6 +337,8 @@ function scannerCommand(
     profile: FactoryProfile | null;
     includeIac: boolean;
     trivyDbReady: boolean;
+    /** Ruta absoluta del binario ya resuelto; evita depender del PATH del shell. */
+    executable: string;
     gitleaksReportPath?: string;
   },
 ): { command: string; network: ScannerResult["network"]; config?: string; skip?: string } {
@@ -294,7 +354,7 @@ function scannerCommand(
       }
       const configs = semgrep.configs.map((config) => `--config ${shellQuote(config)}`).join(" ");
       return {
-        command: `semgrep scan --json --quiet --metrics=off --disable-version-check --max-target-bytes 1000000 ${configs} ${shellQuote(target)}`,
+        command: `${shellQuote(options.executable)} scan --json --quiet --metrics=off --disable-version-check --max-target-bytes 1000000 ${configs} ${shellQuote(target)}`,
         network: semgrep.network,
         config: semgrep.label,
       };
@@ -304,7 +364,7 @@ function scannerCommand(
         return { command: "", network: "none", skip: "Falta la ruta temporal para el informe de gitleaks." };
       }
       return {
-        command: `gitleaks dir ${shellQuote(target)} --no-banner --log-level error --redact --report-format json --report-path ${shellQuote(options.gitleaksReportPath)} --exit-code 0`,
+        command: `${shellQuote(options.executable)} dir ${shellQuote(target)} --no-banner --log-level error --redact --report-format json --report-path ${shellQuote(options.gitleaksReportPath)} --exit-code 0`,
         network: "none",
         config: "default",
       };
@@ -326,7 +386,7 @@ function scannerCommand(
       }
       const offline = options.mode === "offline";
       return {
-        command: `osv-scanner scan source ${offline ? "--offline --offline-vulnerabilities" : ""} --format json --verbosity error -r ${shellQuote(target)}`,
+        command: `${shellQuote(options.executable)} scan source ${offline ? "--offline --offline-vulnerabilities" : ""} --format json --verbosity error -r ${shellQuote(target)}`,
         network: offline ? "none" : "api",
         config: offline ? "offline-db" : "api",
       };
@@ -342,7 +402,7 @@ function scannerCommand(
       const scanners = options.includeIac ? "vuln,secret,misconfig" : "vuln,secret";
       const skipUpdate = options.mode === "offline" || options.trivyDbReady;
       return {
-        command: `trivy fs --format json --scanners ${scanners} --quiet ${skipUpdate ? "--skip-db-update" : ""} --offline-scan --timeout 10m ${shellQuote(target)}`,
+        command: `${shellQuote(options.executable)} fs --format json --scanners ${scanners} --quiet ${skipUpdate ? "--skip-db-update" : ""} --offline-scan --timeout 10m ${shellQuote(target)}`,
         network: skipUpdate ? "none" : "db-download",
         config: skipUpdate ? "local-db" : "db-download",
       };
@@ -589,6 +649,7 @@ export async function runSecurityScan(
               profile,
               includeIac,
               trivyDbReady,
+              executable,
               gitleaksReportPath,
             });
 
@@ -642,8 +703,9 @@ export async function runSecurityScan(
               } catch (error) {
                 // Gitleaks escribe el informe aunque no haya hallazgos; si no
                 // está, la ejecución no es fiable y se reporta como error.
-                readError =
-                  `sin informe de gitleaks legible: ${error instanceof Error ? error.message : String(error)}`;
+                const detail = error instanceof Error ? error.message : String(error);
+                const stderrTail = tail(result.stderr, 300);
+                readError = `sin informe de gitleaks legible: ${detail}${stderrTail ? ` · ${stderrTail}` : ""}`;
                 raw = "";
               }
             } else if (resultFile && !result.timedOut && !result.error) {
@@ -652,8 +714,9 @@ export async function runSecurityScan(
                 raw = requireStructuredText(read);
                 outputBytes = read.bytes;
               } catch (error) {
-                readError =
-                  `sin resultado estructurado legible: ${error instanceof Error ? error.message : String(error)}`;
+                const detail = error instanceof Error ? error.message : String(error);
+                const stderrTail = tail(result.stderr, 300);
+                readError = `sin resultado estructurado legible: ${detail}${stderrTail ? ` · ${stderrTail}` : ""}`;
                 raw = "";
               }
             }
@@ -714,7 +777,8 @@ export async function runSecurityScan(
           }
         }
 
-        const findings = results
+        const publishable = await publishableFileSet(deps, context, project.directory);
+        const scopedFindings = results
           .flatMap((result) => result.findings)
           .sort((left, right) => {
             const rank: Record<Severity, number> = {
@@ -726,7 +790,19 @@ export async function runSecurityScan(
             };
             return rank[left.severity] - rank[right.severity];
           })
-          .slice(0, 50);
+          // Si no hay conjunto publicable fiable, todo cuenta como publicable.
+          .map((finding) => ({
+            ...finding,
+            scope: publishable ? classifyFinding(finding.file, publishable) : ("publishable" as const),
+          }));
+        const scopeCounts = scopedFindings.reduce(
+          (counts, finding) => {
+            counts[finding.scope] += 1;
+            return counts;
+          },
+          { publishable: 0, local: 0 },
+        );
+        const findings = scopedFindings.slice(0, 50);
 
         const available = results.filter((result) => result.status !== "missing").map((result) => result.scanner);
         const missing = results.filter((result) => result.status === "missing").map((result) => result.scanner);
@@ -738,6 +814,7 @@ export async function runSecurityScan(
           return accumulator;
         }, {});
 
+        const scopeNote = scopeCounts.local > 0 ? `; locales: ${scopeCounts.local}; publicables: ${scopeCounts.publishable}` : "";
         return {
           ok: errors.length === 0,
           complete,
@@ -747,10 +824,11 @@ export async function runSecurityScan(
           missing,
           skipped,
           summary:
-            findings.length > 0
-              ? `${findings.length} hallazgo(s); disponibles: ${available.join(", ") || "ninguno"}; faltan: ${missing.join(", ") || "ninguno"}${skipped.length ? `; omitidos: ${skipped.join(", ")}` : ""}`
+            scopedFindings.length > 0
+              ? `${scopedFindings.length} hallazgo(s); disponibles: ${available.join(", ") || "ninguno"}; faltan: ${missing.join(", ") || "ninguno"}${scopeNote}${skipped.length ? `; omitidos: ${skipped.join(", ")}` : ""}`
               : `Sin hallazgos; disponibles: ${available.join(", ") || "ninguno"}; faltan: ${missing.join(", ") || "ninguno"}${skipped.length ? `; omitidos: ${skipped.join(", ")}` : ""}`,
           counts,
+          scope_counts: scopeCounts,
           warnings,
           scanners: results.map((result) => ({
             scanner: result.scanner,

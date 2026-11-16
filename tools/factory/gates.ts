@@ -21,6 +21,7 @@ import {
   baselineRunStatus,
   isBaselineApproved,
 } from "./baseline-policy.js";
+import { parseLocalFindingsPolicy } from "./scan-scope.js";
 import { extractFindings, type Finding } from "./checks.js";
 import { evaluateCoverage, getCoverageConfig, parseCoverageOutput, parseCoverageReport } from "./coverage.js";
 import { runCommand, shellQuote, tail, type CommandResult } from "./exec.js";
@@ -61,6 +62,8 @@ interface GateFinding {
   severity: Severity;
   rule: string;
   message: string;
+  /** Publicable o local; ausente en compuertas que no clasifican. */
+  scope?: string;
   new?: boolean;
   debt?: boolean;
 }
@@ -314,9 +317,10 @@ async function securityGate(
       network: null,
     };
   }
+  const policy = parseLocalFindingsPolicy(security.local_findings);
   const scannersResult = Array.isArray(result.scanners) ? result.scanners : [];
   const ran = scannersResult.filter((scanner) => isPlainObject(scanner) && scanner.status !== "missing" && scanner.status !== "skipped");
-  const findings: GateFinding[] = (Array.isArray(result.findings) ? result.findings : []).slice(0, 50).map((raw) => {
+  const allFindings: GateFinding[] = (Array.isArray(result.findings) ? result.findings : []).map((raw) => {
     const finding = isPlainObject(raw) ? raw : {};
     return {
       file: String(finding.file ?? "?"),
@@ -326,8 +330,16 @@ async function securityGate(
         : "unknown",
       rule: String(finding.rule ?? finding.scanner ?? "security"),
       message: String(finding.message ?? ""),
+      scope: typeof finding.scope === "string" ? finding.scope : undefined,
     };
   });
+  const localFindings = allFindings.filter((finding) => finding.scope === "local");
+  // En `report`, un hallazgo local no entra en la decisión de la compuerta.
+  const considered = policy === "report" ? allFindings.filter((finding) => finding.scope !== "local") : allFindings;
+  const findings = considered.slice(0, 50);
+  const scopeCounts = isPlainObject(result.scope_counts) ? result.scope_counts : {};
+  const localCount = typeof scopeCounts.local === "number" ? scopeCounts.local : localFindings.length;
+  const publishableCount = typeof scopeCounts.publishable === "number" ? scopeCounts.publishable : considered.length;
   const allSkipped = ran.length === 0;
   const scannerErrors = scannersResult.filter(
     (scanner) => isPlainObject(scanner) && (scanner.status === "error" || scanner.status === "timeout"),
@@ -348,15 +360,25 @@ async function securityGate(
     : unavailable.length > 0
       ? ` · no disponibles: ${unavailable.map((scanner) => String((scanner as Record<string, unknown>).scanner)).join(" · ")}`
       : "";
+  const scopeText = localCount > 0
+    ? ` · locales: ${localCount} (${policy === "report" ? "no bloquean" : "bloquean"}); publicables: ${publishableCount}`
+    : "";
   return {
     gate: "security",
-    status: allSkipped ? "skipped" : scannerErrors.length > 0 || unavailable.length > 0 ? "error" : findings.length > 0 ? "fail" : "pass",
+    status: allSkipped
+      ? "skipped"
+      : scannerErrors.length > 0 || unavailable.length > 0
+        ? "error"
+        : considered.length > 0 || localCount > 0
+          ? "fail"
+          : "pass",
     blocking: false,
     applicable: true,
     findings,
-    evidence: `${String(result.summary ?? `modo ${mode}`)}${warningText}${errorText}`.slice(0, 800),
+    evidence: `${String(result.summary ?? `modo ${mode}`)}${scopeText}${warningText}${errorText}`.slice(0, 800),
     duration_ms: Date.now() - started,
     skipped_reason: allSkipped ? skippedReasons.join(" · ").slice(0, 500) : null,
+    metrics: { local_findings_policy: policy, publishable: publishableCount, local: localCount },
     network: scannersResult.map((scanner) => isPlainObject(scanner)
       ? { scanner: scanner.scanner, network: scanner.network, config: scanner.config, status: scanner.status }
       : { scanner: "?" }),
