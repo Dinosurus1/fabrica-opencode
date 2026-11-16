@@ -106,7 +106,8 @@ auditoría, `run_gates({mode:"baseline"})` guardó un `test` en `fail` como deud
   `approval.via === "permission"`. Cualquier baseline anterior o manipulada deja
   de enmascarar. En la primera ejecución real, `lint` (skipped y bloqueante)
   volvió a `blocking: true` con la nota «deuda de baseline sin aprobación
-  humana; no se enmascara».
+  humana; no se enmascara». `coverageGate` también ignora la cobertura de una
+  baseline no aprobada (hallazgo bajo de la revisión de seguridad).
 - El `gate_run` de una baseline que registra fallos se guarda como `fail` (no
   `pass`) con la lista de fallos, y la baseline conserva el resumen anterior.
 - Pruebas: `tools/factory/baseline-policy.test.ts` (5 casos: check no exige,
@@ -391,6 +392,10 @@ del escaneo y podría ocultar un secreto real.
   repositorio es privado y otras que lo tratan como público; el repositorio es
   público hoy (verificado en GitHub). No se editó la memoria: borrar o
   reescribir entradas requiere aprobación del usuario.
+- **P3-8 · Acciones de CI fijadas a tags mayores.** `actions/checkout@v4` y
+  `actions/setup-node@v4` son mutables en teoría. Con `permissions: contents:
+  read`, sin secretos y en `pull_request`, el riesgo es bajo; fijarlas a SHA es
+  una mejora pendiente, no un bloqueante.
 
 ## Evidencia positiva (verificado en código)
 
@@ -445,7 +450,7 @@ aprobación, ya no enmascara nada).
 |---|---|---|
 | `git status --porcelain` | Limpio | — |
 | `plugins/factory/node_modules/.bin/tsc -p plugins/factory/tsconfig.json --noEmit` | exit 0 | Solo tipos. |
-| `npm --prefix plugins/factory test` (`tsc -p tsconfig.tests.json` + `node --test`) | 18/18 pruebas; 452 ms | Cubre `exec`, `temp` y `baseline-policy`; no el resto del núcleo. |
+| `npm --prefix plugins/factory test` (`tsc -p tsconfig.tests.json` + `node --test`) | 19/19 pruebas; 449 ms | Cubre `exec`, `temp` y `baseline-policy`; no el resto del núcleo. |
 | `npm --prefix ui run check` (`tsc --noEmit` + `vitest run` + `vite build`) | OK: 14 archivos, 77 pruebas, build en 284 ms; bundle principal 287,65 kB | No cubre `tools/factory`. |
 | `run_gates({ gates: ["security"] })` antes de la corrección | `error`: `no se pudo parsear la salida JSON` | Trivy con 613 KB de JSON recortado a 64 KB. |
 | `run_gates({ gates: ["security"] })` después de la corrección | Trivy `findings`; 23 hallazgos (5 altos de gitleaks, 4 medios de OSV, 14 medios de Trivy); sigue `error` por `semgrep` ausente | Los altos de gitleaks están en archivos ignorados y documentados. |
@@ -464,6 +469,26 @@ forma efectiva `factory.baseline`, `review_submit`, `shell`, `git.commit` y
 bloqueante de `permission.asked`; y los permisos de archivo de `service.json`.
 No se intentó aprobar una baseline real: habría requerido una persona en el
 cliente interactivo y no se simuló.
+
+## Revisión independiente
+
+Sobre el `gate_run` `cc8a98ad` (iteración 3):
+
+- **code-reviewer: APROBADO** tras una primera ronda con dos hallazgos medios,
+  ambos corregidos en `0c83ea5`:
+  1. `gitleaks` caía a stdout si faltaba el informe y podía devolver `ok` con
+     salida vacía. Ahora el informe ausente/ilegible es `error` y
+     `requireStructuredText` rechaza resultados vacíos.
+  2. `setBaseline` y `createGateRun` se escribían en orden que podía dejar una
+     baseline sin evidencia. Ahora se registra el `gate_run` primero.
+- **security-reviewer: APROBADO** con dos hallazgos bajos:
+  1. `coverageGate` usaba la cobertura de una baseline no aprobada; corregido en
+     `1d32530`.
+  2. Acciones de CI en tags mayores mutables; aceptado y documentado (P3-8).
+
+Tras el último commit (`1d32530`), `tsc` y las 19 pruebas se volvieron a
+ejecutar en verde. No se repitió la compuerta completa: el resultado esperado es
+idéntico (pass en tipos/build/test; `error` en seguridad por Semgrep ausente).
 
 ## Licencias y terceros
 
