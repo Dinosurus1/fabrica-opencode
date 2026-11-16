@@ -289,6 +289,44 @@ COMMIT;
 5. `factory_doctor` debe volver a `schema_version=3` tras revertir 004.
 6. No borres `memories` ni `capture_state`.
 
+### 8.4 Migraciones 006-009 y la 010 manual
+
+Las migraciones 006, 007, 008 y 009 son aditivas y **no tienen script de
+reversión versionado**. Si necesitas eliminarlas, haz un backup verificado
+antes y borra solo las tablas que crearon:
+
+```sql
+-- 006 Model & Agent Management
+DROP TABLE IF EXISTS factory_profile_assignments;
+DROP TABLE IF EXISTS factory_execution_profiles;
+DROP TABLE IF EXISTS factory_agent_catalog;
+DROP TABLE IF EXISTS factory_audit_events;
+DROP TABLE IF EXISTS factory_execution_log;
+DROP TABLE IF EXISTS factory_models;
+-- 007/008 presupuestos (008 solo altera columnas de factory_budgets)
+DROP TABLE IF EXISTS factory_budget_reservations;
+DROP TABLE IF EXISTS factory_budgets;
+DROP TABLE IF EXISTS factory_model_prices;
+-- 009 memoria: incluye backups generados por memory_backup
+DROP TABLE IF EXISTS memory_backups;
+```
+
+Después ajusta `schema_version` en `factory_meta` al valor que corresponda y
+comprueba con `factory_doctor`. No toques `memories` ni `capture_state`.
+
+La **010** (`scripts/sql/010_session_handoffs.sql`) crea `session_lineage` y
+`session_handoffs`. No está en `plugins/factory/migrations/`, así que **el
+runner del plugin no la aplica**: es manual y requiere PostgreSQL arrancado.
+Su vuelta atrás está en `scripts/sql/010_session_handoffs.down.sql`
+(borra esas dos tablas y sus índices). Aplica y revierte solo tras un backup
+verificado y con la consola parada, para no perder linajes en vuelo.
+
+```bash
+# aplicación manual (requiere DATABASE_URL apuntando a la base de la fábrica)
+psql "$FACTORY_DATABASE_URL" -f scripts/sql/010_session_handoffs.sql
+```
+
+
 ## 9. Limitaciones conocidas
 
 - **Implementer sin `git_commit`:** el subagente no tiene esa tool; el commit lo hace `subtask_run` de forma controlada. Si cambias el catálogo del subagente, revisa esta decisión.
