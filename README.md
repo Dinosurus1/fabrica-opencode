@@ -48,6 +48,23 @@ y un cierre con evidencia. El orquestador no puede aprobar su propio trabajo ni
 cerrar una tarea sin compuertas en verde, revisiones aprobadas, memoria y
 evidencia por criterio.
 
+## Arquitectura
+
+```text
+OpenCode V2
+  ├── agents/            roles y permisos (orquestador, revisores, roles bajo demanda)
+  ├── skills/factory-*   procedimientos: onboarding, tareas, compuertas, fases, cierre
+  ├── plugins/factory/   registra las tools, aplica migraciones y expone el RPC
+  │     └── tools/factory/   lógica: perfil, git, gates, seguridad, plan, MAM, memoria
+  ├── PostgreSQL         fuente de verdad: tasks, gate_runs, review_runs, plans, coste
+  └── ui/                consola opcional (React/Vite + proxy autenticado)
+```
+
+La separación por capas (estado, procedimientos, roles, conocimiento, perfil y
+evidencia) está en `docs/factory-charter.md` §3. La regla es una sola fuente de
+verdad en PostgreSQL: la UI y los agentes leen y escriben ahí, no en un tablero
+paralelo.
+
 ## Requisitos
 
 - **OpenCode V2** (probado con `2.2.5`).
@@ -59,7 +76,35 @@ evidencia por criterio.
   compatibles. No se incluye en este repositorio; ver `THIRD-PARTY.md`. Sin
   memoria, `factory_doctor` avisa y `task_close` no puede cerrar.
 
-## Instalación paso a paso
+## Inicio rápido
+
+Resumen para quien ya tiene OpenCode y PostgreSQL funcionando. El detalle, las
+alternativas y los pasos opcionales están en [Instalación](#instalación).
+
+```bash
+# 1. Clonar sobre la configuración de OpenCode (haz backup si ya existe)
+mv ~/.config/opencode ~/.config/opencode.backup   # solo si existe
+git clone https://github.com/Dinosurus1/fabrica-opencode.git ~/.config/opencode
+
+# 2. Configuración local (el repo no versiona opencode.json)
+cd ~/.config/opencode
+cp opencode.example.json opencode.json
+
+# 3. Dependencias del plugin
+cd plugins/factory && npm ci && cd ../..
+
+# 4. Reiniciar OpenCode (no basta con abrir otra ventana) y comprobar
+factory_doctor
+```
+
+`factory_doctor` debe devolver `0 error`. Sin `opencode-memory` verás `warn` de
+memoria: las compuertas funcionan, pero `task_close` no puede cerrar. La consola
+web es opcional; si la quieres, sigue [Consola web](#consola-web).
+
+Si algo falla, mira [Solución de problemas](#solución-de-problemas) antes de
+abrir un issue.
+
+## Instalación
 
 ### 1. Copiar la configuración
 
@@ -185,6 +230,11 @@ la 009 añade entidad, documento, historial, soft delete y backups de memoria.
 las compuertas y las revisiones funcionan, pero `task_close` no puede cerrar.
 Instala `opencode-memory` o crea tablas compatibles antes de usar el flujo de
 cierre.
+
+La migración **010** (`scripts/sql/010_session_handoffs.sql`, linaje y traspasos
+de sesiones) es manual: no está en `plugins/factory/migrations/` y el runner no
+la aplica. Aplícala solo tras un backup verificado; el procedimiento y su
+rollback están en `docs/orchestration.md` §8.4.
 
 ## Flujo de uso
 
@@ -350,7 +400,7 @@ completa está en `docs/orchestration.md`; este es el resumen:
    worktrees, detecta huérfanos y tareas colgadas.
 
 Autonomía por defecto: `supervised`. La concurrencia por defecto es 3 y se
-configura por plan. El estado vive en PostgreSQL (migraciones 004, 005, 006 y 007), así
+configura por plan. El estado vive en PostgreSQL (migraciones 004 a 009), así
 que una sesión interrumpida no pierde el plan. Los worktrees viven fuera de
 `/tmp`, en `~/.local/share/opencode/worktrees/<proyecto>/`.
 
@@ -589,13 +639,35 @@ es una factura. La fórmula está en `plugins/factory/README.md`.
 - **El push no es automático.** La fábrica commitea en local; publicar es una
   decisión explícita.
 
+## Solución de problemas
+
+Síntomas reales observados al instalar y usar la fábrica, con la causa habitual.
+Si el problema no está aquí, abre un issue con el resultado de `factory_doctor`
+**sin secretos ni rutas personales** (ver `CONTRIBUTING.md`).
+
+| Síntoma | Causa probable | Qué hacer |
+|---|---|---|
+| `git clone` falla porque el destino ya existe | `~/.config/opencode` ya estaba creado | Mover el directorio a un backup y volver a clonar. Copiar encima no basta. |
+| OpenCode no ve las tools ni los cambios | El servicio seguía corriendo con la configuración anterior | Reiniciar el servicio de OpenCode, no solo abrir otra ventana. |
+| `factory_doctor` avisa de `memories`, `capture_state` o `opencode-memory` | El plugin de memoria no está instalado | Instalarlo aparte o crear tablas compatibles. Las compuertas funcionan igual; `task_close` no cierra. |
+| `task_close` rechaza el cierre | Compuertas no verdes, revisiones sin `review_submit`, memoria ausente o evidencia incompleta | Revisar el informe de cierre que devuelve la tool; un `skipped` bloqueante necesita waiver explícito. |
+| La consola devuelve `401` | Falta `OPENCODE_PASSWORD` o `service.json`, o la contraseña no es la del servidor de OpenCode | Configurar la contraseña del servidor; la del login de la consola es otra variable. |
+| La consola no pide login | No hay contraseña configurada | Definir `FACTORY_UI_PASSWORD` o `FACTORY_UI_REQUIRE_AUTH=1`. |
+| La consola no arranca en `4173` | El puerto ya está ocupado (dev y producción usan el mismo) | Parar el otro proceso o cambiar `FACTORY_UI_PORT`. |
+| Semgrep aparece como `missing` | Los packs no se descargan solos por su licencia | Ejecutar `scripts/fetch-semgrep-packs.sh` (requiere red). Sin packs la compuerta no es `pass`. |
+| La compuerta de seguridad da `error` con Trivy | La versión instalada devuelve un JSON que la fábrica no reconoce | Actualizar Trivy y repetir. Un error de escáner nunca cuenta como `pass`. |
+| `run_gates` falla en `test` con `Vitest failed to find the current suite` | El perfil del proyecto apunta a un comando de test que no es el del repo | En este repo: `npm --prefix ui run test`. Corregir el comando con `project_profile_set`. |
+| Worktrees huérfanos o con `.git` roto | Una tarea se interrumpió | `plan_resume` y `factory_doctor` los detectan; la limpieza final es manual. |
+| Cobertura en PHP aparece como `skipped` | No hay Xdebug ni PCOV | Instalar la extensión o aceptar el skip documentado. |
+
 ## Desinstalación
 
 La fábrica base y el modo por fases se desinstalan restaurando el backup previo
-y, solo si no necesitas los datos, revirtiendo las migraciones 005 y 004 en ese
-orden. Los pasos completos —incluido el SQL de reversión, las columnas nuevas y
-la limpieza de worktrees— están en `docs/orchestration.md` §8 y en
-`plugins/factory/README.md`.
+y, solo si no necesitas los datos, revirtiendo las migraciones en orden inverso.
+Los pasos completos —incluido el SQL de reversión de la 005 y la 004, el borrado
+de las tablas de la 006-009, la migración manual 010 y la limpieza de
+worktrees— están en `docs/orchestration.md` §8 y en
+`plugins/factory/README.md`. Haz un backup verificado antes de borrar datos.
 
 ## Seguridad y datos
 
@@ -608,10 +680,54 @@ la limpieza de worktrees— están en `docs/orchestration.md` §8 y en
 - Si haces público el repo, revisa las rutas locales y rota cualquier credencial
   que hayas usado en pruebas.
 
+## Documentación
+
+| Documento | Contenido |
+|---|---|
+| `docs/factory-charter.md` | Carta de gobierno: misión, pipeline, roles, evidencias, aprobación humana. |
+| `docs/orchestration.md` | Modo por fases: esquema, worktrees, coste y desinstalación. |
+| `docs/factory-console.md` | Consola web: arranque, acceso, seguridad y operación. |
+| `docs/factory-console-roadmap.md` | Hoja de ruta de la consola. |
+| `docs/plan-review-rules.md` | Severidades y rondas del `plan-reviewer`. |
+| `docs/validation-stage-d.md` | Validación de casos de borde, paralelismo y fusión. |
+| `docs/skills-import.md` | Origen y licencias de las skills importadas (locales). |
+| `docs/skills-opportunities.md` | Qué partes podrían publicarse como skills reutilizables y con qué límites. |
+| `docs/factory-update-review.md` | Auditoría del paquete `Factory-update` y qué se absorbió. |
+| `docs/open-source-audit.md` | Auditoría técnica del repositorio: hallazgos P0-P3 y evidencia. |
+| `CONTRIBUTING.md` | Issues, pull requests, pruebas, estilo y licencia de las aportaciones. |
+| `COMMERCIAL.md` | Modelo open source y servicios profesionales opcionales. |
+| `SECURITY.md` | Auditoría de seguridad del repositorio y reporte responsable. |
+| `THIRD-PARTY.md` | Dependencias, licencias y restricciones de redistribución. |
+
+## Servicios profesionales
+
+El software es libre y gratuito, y MIT ya permite usarlo comercialmente. Si
+prefieres delegar la puesta en marcha o la adaptación, hay servicios opcionales
+de instalación, integración, personalización, formación, mantenimiento y soporte.
+No son necesarios para usar el proyecto y no añaden restricciones a la licencia:
+ver [`COMMERCIAL.md`](COMMERCIAL.md).
+
+## Contribuir
+
+Las reglas están en [`CONTRIBUTING.md`](CONTRIBUTING.md): un PR por asunto, rama
+`factory/<slug>`, pruebas ejecutadas y Conventional Commits. Las aportaciones
+aceptadas se publican bajo MIT; no se pide cesión de copyright. Para
+vulnerabilidades, sigue [`SECURITY.md`](SECURITY.md) y no abras un issue público.
+
 ## Atribuciones
 
 Ver `THIRD-PARTY.md`. No se redistribuyen packs de Semgrep (Semgrep Rules
 License v1.0) ni plugins de terceros sin licencia clara.
+
+### Créditos opcionales
+
+Si usas este proyecto en tu propio software, se agradece una mención o un enlace
+al repositorio original. **Es una cortesía, no una condición de la licencia
+MIT**: no crea obligaciones adicionales.
+
+- Proyecto original: <https://github.com/Dinosurus1/fabrica-opencode>
+
+Gracias por usarlo.
 
 ## Licencia
 
