@@ -1,5 +1,5 @@
 /**
- * Resolución de ejecutables de escáneres.
+ * Resolución de ejecutables de escáneres (`binaries.ts`).
  *
  * Cubre el caso real: `uv tool install semgrep` y `pipx install semgrep` dejan
  * el binario en `~/.local/bin`, que no siempre está en el PATH del servicio.
@@ -10,7 +10,7 @@ import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { executableIn, userBinDirectories } from "./security.js";
+import { executableIn, userBinDirectories } from "./binaries.js";
 
 test("encuentra un ejecutable en el primer directorio que lo contiene", async () => {
   const dir = await mkdtemp(join(tmpdir(), "factory-exec-path-"));

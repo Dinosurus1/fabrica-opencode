@@ -10,9 +10,10 @@
  * ni secretos. Los comandos `--version` son de solo lectura.
  */
 
-import { accessSync, constants, existsSync, readdirSync, statSync } from "node:fs";
-import { delimiter, dirname, join } from "node:path";
+import { existsSync, readdirSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { findExecutable } from "./binaries.js";
 import type { FactoryDb, ProjectRef } from "./db.js";
 import type { MamRuntime } from "./mam.js";
 import type { PlanStore } from "./plan-db.js";
@@ -101,20 +102,6 @@ const EXPECTED_TOOLS = [
 ];
 
 const EXPECTED_SCANNERS = ["semgrep", "gitleaks", "osv-scanner", "trivy"];
-
-function findExecutable(name: string): string | null {
-  const path = process.env.PATH ?? "";
-  for (const directory of path.split(delimiter)) {
-    if (!directory) continue;
-    try {
-      accessSync(join(directory, name), constants.X_OK);
-      return join(directory, name);
-    } catch {
-      // Sigue buscando.
-    }
-  }
-  return null;
-}
 
 function asData(value: unknown): Record<string, unknown>[] {
   if (Array.isArray(value)) return value.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object");
@@ -409,7 +396,7 @@ export function createDoctorTools(deps: DoctorDeps): ToolDef[] {
             add(`scanner:${scanner}`, "warn", "no está en PATH");
             continue;
           }
-          const result = await runCommand(`${scanner} --version`, project.directory, 5_000);
+          const result = await runCommand(`${shellQuote(executable)} --version`, project.directory, 5_000);
           add(
             `scanner:${scanner}`,
             result.exitCode === 0 ? "ok" : "warn",

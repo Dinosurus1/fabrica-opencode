@@ -14,11 +14,10 @@
  * conservan regla, archivo y línea.
  */
 
-import { accessSync, constants, existsSync, readdirSync, statSync, type Dirent } from "node:fs";
+import { existsSync, readdirSync, type Dirent } from "node:fs";
 import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import {
-  delimiter,
   dirname,
   isAbsolute,
   join,
@@ -30,6 +29,7 @@ import { fileURLToPath } from "node:url";
 import type { FactoryDb, FactoryProfile, ProjectRef } from "./db.js";
 import { redact, runCommand, shellQuote, tail } from "./exec.js";
 import { DEFAULT_MAX_RESULT_BYTES, createPrivateTempDir, readTextFileCapped, removeTempDir, requireStructuredText } from "./temp.js";
+import { findExecutable } from "./binaries.js";
 import { classifyFinding, parseGitStatusZ, publishablePaths, type FindingScope } from "./scan-scope.js";
 import { fail, ok, type ToolDef } from "./types.js";
 
@@ -151,37 +151,6 @@ function severityFromScore(value: unknown): Severity {
   if (score >= 4) return "medium";
   if (score > 0) return "low";
   return "unknown";
-}
-
-/**
- * Directorios donde `uv`, `pipx` y otras instalaciones de usuario dejan sus
- * shims. Se consultan después del `PATH`, sin ejecutarse si no existen.
- */
-export function userBinDirectories(home = homedir()): string[] {
-  return [join(home, ".local", "bin"), join(home, "bin")];
-}
-
-/** Busca un ejecutable en una lista de directorios, en orden. */
-export function executableIn(directories: readonly string[], name: string): string | null {
-  for (const directory of directories) {
-    // Solo rutas absolutas: una entrada relativa del PATH se resolvería contra
-    // el directorio del proyecto y podría ejecutar un archivo no deseado.
-    if (!directory || !isAbsolute(directory)) continue;
-    const candidate = join(directory, name);
-    try {
-      if (!statSync(candidate).isFile()) continue;
-      accessSync(candidate, constants.X_OK);
-      return candidate;
-    } catch {
-      // Sigue buscando.
-    }
-  }
-  return null;
-}
-
-function findExecutable(name: string): string | null {
-  const pathDirectories = (process.env.PATH ?? "").split(delimiter).filter(Boolean);
-  return executableIn([...pathDirectories, ...userBinDirectories()], name);
 }
 
 /**
