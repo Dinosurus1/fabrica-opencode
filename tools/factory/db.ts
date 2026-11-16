@@ -10,6 +10,8 @@
  * registra la cadena de conexión ni secretos.
  */
 
+import { assertBaselineApproval } from "./baseline-policy.js";
+
 export interface QueryResult<T> {
   rows: T[];
   rowCount?: number | null;
@@ -605,6 +607,9 @@ export function createFactoryDb(query: QueryFn, migrationSql: string | string[])
   }
 
   async function setBaseline(projectId: string, baseline: Record<string, unknown>): Promise<FactoryProfile | null> {
+    // Defensa en profundidad: ninguna baseline sin aprobación humana llega a la
+    // base, aunque otra tool futura llame a esta función.
+    assertBaselineApproval(baseline);
     await init();
     const result = await query<ProfileRow>(
       `UPDATE factory_projects

@@ -48,6 +48,18 @@ export function baselineApprovalRecord(at: string): BaselineApproval {
 }
 
 /**
+ * Guarda de última línea en la capa de datos: ninguna escritura de baseline sin
+ * aprobación verificable. Así una tool nueva no puede saltarse la política.
+ */
+export function assertBaselineApproval(baseline: unknown): void {
+  if (!isBaselineApproved(baseline)) {
+    throw new Error(
+      "La línea base no tiene una aprobación humana verificable (approval.via=permission); no se guarda.",
+    );
+  }
+}
+
+/**
  * Una baseline solo puede enmascarar deuda si tiene una aprobación completa.
  * Fail-closed: cualquier baseline sin aprobación (incluidas las antiguas) no
  * enmascara.

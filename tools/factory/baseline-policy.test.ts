@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  assertBaselineApproval,
   baselineApprovalRecord,
   baselineRequestGuard,
   baselineRunStatus,
@@ -44,6 +45,15 @@ test("una baseline antigua o manipulada no enmascara deuda", () => {
   assert.equal(isBaselineApproved({ approval: { confirmed: true, via: "agent" } }), false);
   assert.equal(isBaselineApproved({ approval: { confirmed: "yes", via: "permission", at: "2026-11-16T10:00:00Z" } }), false);
   assert.equal(isBaselineApproved({ approval: { confirmed: true, via: "permission", at: "ayer" } }), false);
+});
+
+test("la capa de datos rechaza una baseline sin aprobación", () => {
+  assert.throws(() => assertBaselineApproval({ saved_at: "2026-11-16T10:00:00Z", gates: {} }), /aprobación humana/i);
+  assert.throws(
+    () => assertBaselineApproval({ approval: { confirmed: true, via: "agent", at: "2026-11-16T10:00:00Z" } }),
+    /aprobación humana/i,
+  );
+  assert.doesNotThrow(() => assertBaselineApproval({ approval: baselineApprovalRecord("2026-11-16T10:00:00Z") }));
 });
 
 test("el estado de la ejecución de baseline no oculta fallos ni errores", () => {
