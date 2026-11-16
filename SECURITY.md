@@ -104,7 +104,7 @@ Dos cambios de comportamiento, con pruebas unitarias:
   captura recortada de 64 KB que se envía al modelo. Un archivo ausente,
   truncado, ilegible o un JSON inválido cuentan como `error`, no como `ok`.
 
-Pruebas: `npm --prefix plugins/factory test` (33 casos: resultado grande,
+Pruebas: `npm --prefix plugins/factory test` (34 casos: resultado grande,
 tope, timeout, código de salida, archivo preexistente, symlink, JSON inválido,
 aprobación de baseline, superficie de escritura, resolución de binarios en
 `~/.local/bin` y clasificación publicable/local con su política). La integración
@@ -197,7 +197,8 @@ cerrar la tarea; el alto necesita una decisión explícita.
 Instalado en este equipo de forma aislada con `uv tool install semgrep` (sin
 `sudo`). El binario queda en `~/.local/bin`, que no siempre está en el `PATH`
 del servicio: la fábrica también lo busca en `~/.local/bin` y `~/bin`, y usa la
-ruta absoluta al construir el comando. Los 10 packs se descargan con
+ruta absoluta al construir el comando. `factory_doctor` comparte esa resolución
+y lo reporta `ok` (1.185.0). Los 10 packs se descargan con
 `scripts/fetch-semgrep-packs.sh`. Si el binario falta, la compuerta `security`
 se queda en `error` y así se reporta.
 

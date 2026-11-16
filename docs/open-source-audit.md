@@ -28,7 +28,7 @@ barrera** y de **verificación ausente**:
 |---|---|---|
 | P0 | El archivo `LICENSE` mezclaba los créditos opcionales con el texto MIT | **Corregido** |
 | P1 | `run_gates({mode:"baseline"})` rearma la línea base sin confirmación y desactiva bloqueantes | **Corregido** |
-| P1 | Cero pruebas en `tools/factory/` (32 archivos) y en `plugins/factory/` | **Parcial**: 33 pruebas nuevas |
+| P1 | Cero pruebas en `tools/factory/` (32 archivos) y en `plugins/factory/` | **Parcial**: 34 pruebas nuevas |
 | P1 | Sin CI: ninguna compuerta se ejecuta en el servidor | **Corregido** |
 | P1 | El perfil del proyecto era de un proyecto sintético y su comando de test era inválido | **Corregido** |
 | P1 | Desinstalación y migraciones documentadas solo en parte | **Documentado**; falta decidir si 010 entra en el runner |
@@ -37,7 +37,7 @@ barrera** y de **verificación ausente**:
 | P2 | Semgrep no instalado: `security` quedaba en `error` | **Corregido**: instalado con `uv` y ejecutado |
 | P2 | El escaneo no separaba código publicable de archivos locales | **Implementado**; activar `report` requiere aprobación |
 | P2 | Semgrep marca `spawn-shell-true` (alto) en `exec.ts` | **Pendiente de decisión** (excepción revisada o refactor) |
-| P2 | 11 hallazgos de refuerzo (waivers, permisos de revisores, RPC, rutas, dependencias) | Pendiente |
+| P2 | 12 hallazgos de refuerzo (waivers, permisos de revisores, RPC, rutas, dependencias, recorte) | Pendiente |
 | P3 | 7 mejoras de portabilidad, higiene y documentación | Parcial |
 
 La licencia, los textos de comunidad y la experiencia de instalación se
@@ -425,6 +425,20 @@ aprobar una baseline.
 - Sin exclusiones masivas: 0 errores y 32 avisos conocidos (hooks, claves de
   lista); no hay archivos excluidos del lint salvo los generados.
 
+### P2-12 · Recorte de hallazgos en compuertas no-security (preexistente)
+
+**Evidencia**: `checks.ts:175` y `mapExtracted` (`gates.ts:200`) recortan a 20
+los hallazgos de las compuertas shell, y esas compuertas no tienen
+`blockingCount`. Con una baseline aprobada, `debtOnly` se calcula sobre ese
+recorte: un fallo **nuevo** más allá de los 20 podría quedar enmascarado. Es el
+mismo patrón que se cerró en `security` con `blockingCount`, pero preexistente y
+en otras compuertas.
+
+**Estado**: documentado, no corregido en esta entrega. No afecta hoy porque no
+hay baseline aprobada (`approval` ausente → no se enmascara nada). Corregirlo
+requiere propagar la marca de truncado desde `extractFindings` hasta
+`applyBaseline` y decidir si un recorte alcanzado debe impedir el enmascarado.
+
 ## P3 — Higiene y portabilidad
 
 - **P3-1 · Modelos atados a un proveedor.** Los 13 agentes fijan
@@ -512,15 +526,15 @@ El único cambio en la base es el baseline de `run_gates` de la primera tanda
 | `git status --porcelain` | Limpio al empezar y al terminar | — |
 | `npm ci && npm run lint` (Biome) | 0 errores, 32 avisos; 109 archivos; 53 ms | Avisos: 19 claves de lista y 13 dependencias de hooks. |
 | `plugins/factory/node_modules/.bin/tsc -p plugins/factory/tsconfig.json --noEmit` | exit 0 | Solo tipos. |
-| `npm --prefix plugins/factory test` (`tsc -p tsconfig.tests.json` + `node --test`) | 33/33 pruebas; ~455 ms | Cubre `exec`, `temp`, `baseline-policy`, superficie, rutas de binarios y alcance; no el resto del núcleo. |
+| `npm --prefix plugins/factory test` (`tsc -p tsconfig.tests.json` + `node --test`) | 34/34 pruebas; ~455 ms | Cubre `exec`, `temp`, `baseline-policy`, superficie, rutas de binarios y alcance; no el resto del núcleo. |
 | `npm --prefix ui run check` (`tsc --noEmit` + `vitest run` + `vite build`) | OK: 14 archivos, 77 pruebas, build en ~340 ms; bundle principal 287,77 kB | No cubre `tools/factory`. |
 | `security_scan({scanners:["semgrep"]})` | 5 hallazgos (1 alto, 4 medios), 20 s, packs vendorizados | El alto `spawn-shell-true` es de diseño y no se suprime. |
 | `run_gates({ gates: ["security"] })` antes de la corrección | `error`: `no se pudo parsear la salida JSON` | Trivy con 613 KB de JSON recortado a 64 KB. |
 | `run_gates({ gates: ["security"] })` tras corregir P1-6 | Trivy `findings`; 23 hallazgos; `error` solo por Semgrep ausente | Los altos de gitleaks están en archivos ignorados. |
-| `run_gates` check completo (`f4df40f8`) | **4 pass** (lint, typecheck, build, test), 8 skipped, **1 fail bloqueante** (`security`); 27 hallazgos: 12 publicables, 15 locales | La única compuerta bloqueante es `security`: 1 alto publicable + 5 altos locales (política `block`). |
+| `run_gates` check completo (`de57afa8`) | **4 pass** (lint, typecheck, build, test), 8 skipped, **1 fail bloqueante** (`security`); 28 hallazgos: 13 publicables, 15 locales; `blocking: 6` | La única compuerta bloqueante es `security`: 1 alto publicable + 5 altos locales (política `block`). |
 | `run_gates` check con baseline no aprobada (`cc8a98ad`) | `lint` recuperó `blocking: true` con «deuda de baseline sin aprobación humana; no se enmascara» | Evidencia en vivo del fail-closed de P1-1. |
 | `run_gates({mode:"baseline"})` sin `confirmed` | Rechazado antes de ejecutar compuertas | Prueba unitaria + mensaje de la tool. |
-| `factory_doctor` | Semgrep deja de faltar; el resto igual | Los avisos restantes son 6 agentes con modelo de perfil MAM aplicado. |
+| `factory_doctor` | **110 `ok`, 0 `warn`, 0 `error`**; Semgrep 1.185.0 resuelto (también fuera del `PATH`) | El doctor usa ahora la misma resolución de binarios que la compuerta. |
 | `gitleaks` (vía `run_gates`) | 5 hallazgos, todos locales (ignorados) | 0 en el árbol versionado. |
 | `osv-scanner` offline | 4 avisos medios transitivos | Solo `plugins/factory/package-lock.json`. |
 | `trivy` offline | 14 medios: 12 CVEs (`glob`/`minimatch`) + 2 fixtures; 0 críticos/altos | 4 publicables, 10 locales. |
@@ -581,6 +595,24 @@ el árbol final.
 
 Sospechas del revisor no reproducidas: rutas con symlinks (no se probó) y el
 valor por defecto de permisos del runtime (externo al repo).
+
+### Cierre del fail-open (`40d3b7e4`, iteración 3)
+
+La segunda ronda bloqueó por un fail-open real: con baseline aprobada,
+`applyBaseline` clasificaba new/debt solo sobre los 50 hallazgos recortados, así
+que un bloqueante **nuevo** fuera del corte podía quedar enmascarado. Corregido
+en `f231f6b`: `baselineMasksDebt` exige que `blockingCount` (conjunto completo)
+no supere a los bloqueantes clasificados como deuda en el recorte.
+**code-reviewer: APROBADO** con una sospecha preexistente que se documenta como
+P2-12 (compuertas no-security recortan a 20 y no tienen `blockingCount`), sin
+corregir en esta entrega.
+
+Después de esa aprobación (`40d3b7e4`) se añadió un cambio pequeño y verificado:
+`binaries.ts` comparte la resolución de binarios entre `security.ts` y
+`doctor.ts` (el doctor ya no avisa de Semgrep si está en `~/.local/bin`) y
+`pretest` limpia el build de pruebas. Validado con `tsc`, 34 pruebas y
+`factory_doctor` (110 ok, 0 warn). La compuerta final es `de57afa8`; el veredicto
+aprobado corresponde a la lógica revisada, no a ese refactor.
 
 ## Licencias y terceros
 
@@ -685,12 +717,16 @@ valor por defecto de permisos del runtime (externo al repo).
 28. `.github/workflows/ci.yml`: acciones fijadas al SHA de v4.4.0; los 6
     hallazgos de Semgrep desaparecen.
 29. Pruebas nuevas: `security-path.test.ts` (3) y `scan-scope.test.ts` (7),
-    hasta 33 en total.
+    hasta 34 en total.
 30. `SECURITY.md`, `README.md` y este informe: política exacta, triaje de
     Semgrep, Gitleaks y Trivy, y efecto de activar `report`.
 31. Revisión independiente: dos altos y un medio corregidos en `84a028a`
     (decisión sobre el conjunto completo, `executableIn` solo archivos y
-    `blockingCount`); un hallazgo refutado con evidencia.
+    `blockingCount`); un hallazgo refutado con evidencia; el fail-open de
+    `applyBaseline` cerrado en `f231f6b` con `baselineMasksDebt`.
+32. `tools/factory/binaries.ts`: resolución de binarios compartida por
+    `security.ts` y `doctor.ts`; el doctor ya no avisa de Semgrep si está en
+    `~/.local/bin`. `pretest` limpia `.test-build` antes de compilar.
 
 No se modificaron migraciones ni datos, ni la configuración global de OpenCode.
 
@@ -704,7 +740,7 @@ El único cambio en PostgreSQL es el perfil del proyecto (fase 1).
 | 1 | Exigir `confirmed` en waivers de `task_close` | Cambia el flujo de cierre documentado. |
 | 2 | Verificar el agente en `review_submit` | Requiere conocer la API de contexto y probarlo con sesiones reales. |
 | 3 | Permisos restrictivos en sesiones de revisores | Cambio de comportamiento en `review_run`; hay que validar que los revisores sigan pudiendo leer. |
-| 4 | Pruebas del resto de `tools/factory` | Hay runner y 33 casos; falta cubrir paths, severidad, ruteo, presupuesto y MAM. |
+| 4 | Pruebas del resto de `tools/factory` | Hay runner y 34 casos; falta cubrir paths, severidad, ruteo, presupuesto y MAM. |
 | 5 | Restringir `/api/repo/status` a raíces permitidas | Cambio funcional en la consola; conviene decidir la lista de raíces. |
 | 6 | Automatizar la migración 010 en el runner | Ya está documentada como manual; moverla al runner cambia el arranque del plugin y requiere probarla con una base real. |
 | 7 | Tags, releases y `CHANGELOG.md` | Decisión editorial del mantenedor. |
