@@ -425,6 +425,23 @@ aprobar una baseline.
 - Sin exclusiones masivas: 0 errores y 32 avisos conocidos (hooks, claves de
   lista); no hay archivos excluidos del lint salvo los generados.
 
+**Triaje de los 32 avisos** (prioridad para React):
+
+- **19 `noArrayIndexKey`**: índices en listas de transcripción, adjuntos,
+  permisos, memoria y trabajo. Son listas de solo añadir o virtualizadas, sin
+  reordenación, y las claves estables exigirían cambiar el modelo de datos. No
+  se observó un fallo de render; queda en `warn`.
+- **13 `useExhaustiveDependencies`**: 2 son «más dependencias de las necesarias»
+  (`Transcript.tsx:123,129`), que solo provocan ejecuciones extra del efecto,
+  protegidas por `restored.current`; 11 son dependencias granulares
+  (`Sessions.tsx:609,1298`, `Transcript`). Revisados: usan actualizadores
+  funcionales (`setNewChat(current => ...)`) y dependencias escalares que
+  cubren los campos leídos; **no se encontró un camino de estado obsoleto**.
+  Añadir el objeto completo podría provocar bucles. Se mantienen en `warn` y
+  documentados en vez de silenciarlos.
+- Los 13 avisos de hooks son los únicos con impacto potencial en React; el
+  resto (claves de lista) no cambia el comportamiento observable.
+
 ### P2-12 · Recorte de hallazgos en compuertas no-security (preexistente)
 
 **Evidencia**: `checks.ts:175` y `mapExtracted` (`gates.ts:200`) recortan a 20
