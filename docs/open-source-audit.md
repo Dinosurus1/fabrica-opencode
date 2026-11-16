@@ -28,7 +28,7 @@ barrera** y de **verificación ausente**:
 |---|---|---|
 | P0 | El archivo `LICENSE` mezclaba los créditos opcionales con el texto MIT | **Corregido** |
 | P1 | `run_gates({mode:"baseline"})` rearma la línea base sin confirmación y desactiva bloqueantes | **Corregido** |
-| P1 | Cero pruebas en `tools/factory/` (32 archivos) y en `plugins/factory/` | **Parcial**: 32 pruebas nuevas |
+| P1 | Cero pruebas en `tools/factory/` (32 archivos) y en `plugins/factory/` | **Parcial**: 33 pruebas nuevas |
 | P1 | Sin CI: ninguna compuerta se ejecuta en el servidor | **Corregido** |
 | P1 | El perfil del proyecto era de un proyecto sintético y su comando de test era inválido | **Corregido** |
 | P1 | Desinstalación y migraciones documentadas solo en parte | **Documentado**; falta decidir si 010 entra en el runner |
@@ -384,8 +384,9 @@ compuerta.
 **Implementado (2026-11-16)**: cada hallazgo se clasifica como **publicable**
 (índice de git + cambios pendientes, incluidos los archivos nuevos sin
 `git add`) o **local** (ignorado). La compuerta escanea una sola vez y filtra la
-decisión. Si no puede construir el conjunto publicable, trata todo como
-publicable: bloquea de más, nunca de menos.
+decisión **sobre el conjunto completo**: el recorte a 50 solo afecta a lo que se
+guarda y se muestra. Si no puede construir el conjunto publicable, trata todo
+como publicable: bloquea de más, nunca de menos.
 
 **Política exacta** (`quality.security.local_findings`):
 
@@ -511,7 +512,7 @@ El único cambio en la base es el baseline de `run_gates` de la primera tanda
 | `git status --porcelain` | Limpio al empezar y al terminar | — |
 | `npm ci && npm run lint` (Biome) | 0 errores, 32 avisos; 109 archivos; 53 ms | Avisos: 19 claves de lista y 13 dependencias de hooks. |
 | `plugins/factory/node_modules/.bin/tsc -p plugins/factory/tsconfig.json --noEmit` | exit 0 | Solo tipos. |
-| `npm --prefix plugins/factory test` (`tsc -p tsconfig.tests.json` + `node --test`) | 32/32 pruebas; ~455 ms | Cubre `exec`, `temp`, `baseline-policy`, superficie, rutas de binarios y alcance; no el resto del núcleo. |
+| `npm --prefix plugins/factory test` (`tsc -p tsconfig.tests.json` + `node --test`) | 33/33 pruebas; ~455 ms | Cubre `exec`, `temp`, `baseline-policy`, superficie, rutas de binarios y alcance; no el resto del núcleo. |
 | `npm --prefix ui run check` (`tsc --noEmit` + `vitest run` + `vite build`) | OK: 14 archivos, 77 pruebas, build en ~340 ms; bundle principal 287,77 kB | No cubre `tools/factory`. |
 | `security_scan({scanners:["semgrep"]})` | 5 hallazgos (1 alto, 4 medios), 20 s, packs vendorizados | El alto `spawn-shell-true` es de diseño y no se suprime. |
 | `run_gates({ gates: ["security"] })` antes de la corrección | `error`: `no se pudo parsear la salida JSON` | Trivy con 613 KB de JSON recortado a 64 KB. |
@@ -555,6 +556,31 @@ volvieron a ejecutar en verde. No se repitió la compuerta completa: el resultad
 esperado es idéntico (pass en tipos/build/test; `error` en seguridad por Semgrep
 ausente). En la tercera fase se ejecutaron lint, 23 pruebas y `ui check` sobre
 el árbol final.
+
+### Semgrep y alcance (`b4262ac9`, iteración 2 → `51b05d47`, iteración 3)
+
+**code-reviewer: CAMBIOS REQUERIDOS** con dos altos y dos medios; corregidos en
+`84a028a`:
+
+1. **Alto — recorte de 50 antes de decidir.** `security.ts` cortaba la lista de
+   hallazgos a 50 y la compuerta filtraba después, así que un hallazgo alto
+   publicable podía quedar fuera de la decisión si había 50 locales peores. Ahora
+   `securityGate` pide el conjunto completo (`fullFindings`), calcula los
+   bloqueantes sobre todo el conjunto y solo recorta lo que se guarda.
+2. **Alto — `executableIn` aceptaba directorios.** `accessSync(..., X_OK)`
+   devuelve éxito en un directorio. Ahora exige `statSync(...).isFile()` y
+   descarta entradas relativas del `PATH`.
+3. **Medio — `blockingFindings` no se usaba en la compuerta.** Ahora
+   `securityGate` lo usa para calcular `blockingCount` y `applyPolicy` decide con
+   ese número, no con el recorte.
+4. **Refutado con evidencia — anclaje de rutas.** El revisor sostenía que
+   `git status` devuelve rutas desde la raíz del repo. Comprobado en un
+   subdirectorio real (`plugins/factory`): `git ls-files` y `git status` devuelven
+   rutas relativas al directorio actual (`README.md`, no
+   `plugins/factory/README.md`), igual que los escáneres. No requiere cambio.
+
+Sospechas del revisor no reproducidas: rutas con symlinks (no se probó) y el
+valor por defecto de permisos del runtime (externo al repo).
 
 ## Licencias y terceros
 
@@ -659,9 +685,12 @@ el árbol final.
 28. `.github/workflows/ci.yml`: acciones fijadas al SHA de v4.4.0; los 6
     hallazgos de Semgrep desaparecen.
 29. Pruebas nuevas: `security-path.test.ts` (3) y `scan-scope.test.ts` (7),
-    hasta 32 en total.
+    hasta 33 en total.
 30. `SECURITY.md`, `README.md` y este informe: política exacta, triaje de
     Semgrep, Gitleaks y Trivy, y efecto de activar `report`.
+31. Revisión independiente: dos altos y un medio corregidos en `84a028a`
+    (decisión sobre el conjunto completo, `executableIn` solo archivos y
+    `blockingCount`); un hallazgo refutado con evidencia.
 
 No se modificaron migraciones ni datos, ni la configuración global de OpenCode.
 
@@ -675,7 +704,7 @@ El único cambio en PostgreSQL es el perfil del proyecto (fase 1).
 | 1 | Exigir `confirmed` en waivers de `task_close` | Cambia el flujo de cierre documentado. |
 | 2 | Verificar el agente en `review_submit` | Requiere conocer la API de contexto y probarlo con sesiones reales. |
 | 3 | Permisos restrictivos en sesiones de revisores | Cambio de comportamiento en `review_run`; hay que validar que los revisores sigan pudiendo leer. |
-| 4 | Pruebas del resto de `tools/factory` | Hay runner y 32 casos; falta cubrir paths, severidad, ruteo, presupuesto y MAM. |
+| 4 | Pruebas del resto de `tools/factory` | Hay runner y 33 casos; falta cubrir paths, severidad, ruteo, presupuesto y MAM. |
 | 5 | Restringir `/api/repo/status` a raíces permitidas | Cambio funcional en la consola; conviene decidir la lista de raíces. |
 | 6 | Automatizar la migración 010 en el runner | Ya está documentada como manual; moverla al runner cambia el arranque del plugin y requiere probarla con una base real. |
 | 7 | Tags, releases y `CHANGELOG.md` | Decisión editorial del mantenedor. |

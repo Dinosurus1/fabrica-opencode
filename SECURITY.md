@@ -104,7 +104,7 @@ Dos cambios de comportamiento, con pruebas unitarias:
   captura recortada de 64 KB que se envía al modelo. Un archivo ausente,
   truncado, ilegible o un JSON inválido cuentan como `error`, no como `ok`.
 
-Pruebas: `npm --prefix plugins/factory test` (32 casos: resultado grande,
+Pruebas: `npm --prefix plugins/factory test` (33 casos: resultado grande,
 tope, timeout, código de salida, archivo preexistente, symlink, JSON inválido,
 aprobación de baseline, superficie de escritura, resolución de binarios en
 `~/.local/bin` y clasificación publicable/local con su política). La integración
