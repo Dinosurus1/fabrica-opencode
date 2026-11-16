@@ -17,6 +17,7 @@ import type { FactoryDb, FactoryProfile, ProjectRef } from "./db.js";
 import type { PlanStore } from "./plan-db.js";
 import {
   baselineApprovalRecord,
+  baselineMasksDebt,
   baselineRequestGuard,
   baselineRunStatus,
   isBaselineApproved,
@@ -864,6 +865,7 @@ function applyBaseline(
   result: GateResult,
   baselineGate: Record<string, unknown> | null,
   approved: boolean,
+  blockingSeverities: ReadonlySet<string>,
 ): GateResult {
   const findings = result.findings.map((finding) => ({ ...finding }));
   if (!baselineGate) {
@@ -890,8 +892,18 @@ function applyBaseline(
   const debtOnly =
     (baselineStatus === "fail" && result.status === "fail" && newCount === 0) ||
     (baselineStatus === "skipped" && result.status === "skipped" && baselineReason === String(result.skipped_reason ?? ""));
-  // Fail-closed: sin aprobación humana verificable, la deuda sigue bloqueando.
-  if (debtOnly && !approved) {
+  const blockingDebt = findings.filter(
+    (finding) => finding.debt === true && blockingSeverities.has(finding.severity),
+  ).length;
+  const masks = baselineMasksDebt({
+    approved,
+    debtOnly,
+    blockingCount: result.blockingCount,
+    blockingDebt,
+  });
+  // Fail-closed: sin aprobación, o con bloqueantes sin clasificar, la deuda
+  // sigue bloqueando.
+  if (debtOnly && !masks) {
     return {
       ...result,
       findings,
@@ -899,7 +911,11 @@ function applyBaseline(
       debt_findings: debtCount,
       blocking: result.blocking,
       evidence: result.blocking
-        ? `${result.evidence} · deuda de baseline sin aprobación humana; no se enmascara`
+        ? `${result.evidence} · ${
+            approved
+              ? "bloqueantes sin clasificar en el recorte; no se enmascara"
+              : "deuda de baseline sin aprobación humana; no se enmascara"
+          }`
         : result.evidence,
     };
   }
@@ -1028,6 +1044,11 @@ export function createGatesTools(deps: GatesToolsDeps): ToolDef[] {
         }
 
         const policy = policyFor(profile);
+        const blockingSeverities = new Set(
+          Object.entries(policy.severity)
+            .filter(([, blocks]) => blocks)
+            .map(([severity]) => severity),
+        );
         const baseline = isPlainObject(profile.baseline) ? profile.baseline : {};
         const baselineGates = isPlainObject(baseline.gates) ? baseline.gates : {};
         const baselineApproved = isBaselineApproved(baseline);
@@ -1041,6 +1062,7 @@ export function createGatesTools(deps: GatesToolsDeps): ToolDef[] {
               result,
               isPlainObject(baselineGates[gate]) ? (baselineGates[gate] as Record<string, unknown>) : null,
               baselineApproved,
+              blockingSeverities,
             );
           } else {
             result = { ...result, blocking: false };

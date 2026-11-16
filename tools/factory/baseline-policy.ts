@@ -84,3 +84,23 @@ export function baselineRunStatus(
   const failed = gates.some((gate) => gate.status === "fail" || gate.status === "error");
   return failed ? "fail" : "pass";
 }
+
+/**
+ * ¿La baseline puede marcar la deuda como no bloqueante?
+ *
+ * Exige aprobación, que la ejecución sea deuda pura y que **todos** los
+ * hallazgos bloqueantes estén clasificados como deuda. Si `blockingCount`
+ * (calculado sobre el conjunto completo) supera a los bloqueantes
+ * efectivamente clasificados en el recorte, hay bloqueantes sin clasificar y no
+ * se enmascara: fail-open cerrado.
+ */
+export function baselineMasksDebt(input: {
+  approved: boolean;
+  debtOnly: boolean;
+  blockingCount?: number;
+  blockingDebt: number;
+}): boolean {
+  if (!input.approved || !input.debtOnly) return false;
+  if (typeof input.blockingCount === "number" && input.blockingCount > input.blockingDebt) return false;
+  return true;
+}

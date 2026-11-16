@@ -8,6 +8,7 @@ import { test } from "node:test";
 import {
   assertBaselineApproval,
   baselineApprovalRecord,
+  baselineMasksDebt,
   baselineRequestGuard,
   baselineRunStatus,
   isBaselineApproved,
@@ -61,4 +62,22 @@ test("el estado de la ejecución de baseline no oculta fallos ni errores", () =>
   assert.equal(baselineRunStatus([{ status: "pass" }, { status: "fail" }]), "fail");
   assert.equal(baselineRunStatus([{ status: "pass" }, { status: "error" }]), "fail");
   assert.equal(baselineRunStatus([]), "pass");
+});
+
+test("una baseline aprobada no enmascara bloqueantes fuera del recorte", () => {
+  assert.equal(baselineMasksDebt({ approved: true, debtOnly: true, blockingDebt: 6 }), true);
+  assert.equal(
+    baselineMasksDebt({ approved: true, debtOnly: true, blockingCount: 6, blockingDebt: 6 }),
+    true,
+  );
+  assert.equal(
+    baselineMasksDebt({ approved: true, debtOnly: true, blockingCount: 7, blockingDebt: 6 }),
+    false,
+  );
+  assert.equal(
+    baselineMasksDebt({ approved: true, debtOnly: true, blockingCount: 1, blockingDebt: 0 }),
+    false,
+  );
+  assert.equal(baselineMasksDebt({ approved: false, debtOnly: true, blockingDebt: 6 }), false);
+  assert.equal(baselineMasksDebt({ approved: true, debtOnly: false, blockingDebt: 6 }), false);
 });
