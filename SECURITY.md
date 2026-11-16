@@ -87,6 +87,28 @@ Archivos nuevos revisados: `agents/implementer.md`, `agents/plan-reviewer.md`,
   `memories` ni `capture_state`: son datos del plugin de memoria, no de la
   fábrica.
 
+## Endurecimiento de compuertas (2026-11-16)
+
+Dos cambios de comportamiento, con pruebas unitarias:
+
+- **Línea base con aprobación humana.** `run_gates({ mode: "baseline" })` exige
+  `confirmed: true` y una autorización `factory.baseline` en el runtime de
+  permisos (`agents/factory.md` la declara como `ask`). Sin aprobación no se
+  escribe la baseline. Además, una baseline guardada sin `approval.via ===
+  "permission"` (incluidas las antiguas) **no enmascara** deuda: los fallos
+  siguen bloqueando. Se guarda el resumen anterior y el `gate_run` de baseline
+  con fallos se registra como `fail`.
+- **Resultados de escáneres en archivos privados.** Semgrep, OSV-Scanner y Trivy
+  escriben su JSON en un directorio temporal `0700` con archivo `0600`, tope de
+  64 MB y borrado en `finally`. El parser lee el archivo completo; nunca la
+  captura recortada de 64 KB que se envía al modelo. Un archivo ausente,
+  truncado, ilegible o un JSON inválido cuentan como `error`, no como `ok`.
+
+Pruebas: `npm --prefix plugins/factory test` (18 casos: resultado grande,
+tope, timeout, código de salida, archivo preexistente, symlink, JSON inválido,
+aprobación de baseline). La integración continua ejecuta tipos y pruebas sin
+PostgreSQL ni OpenCode.
+
 ## Skills de Anthropic (2026-11-10)
 
 Se probaron 19 skills de `anthropics/skills` (commit

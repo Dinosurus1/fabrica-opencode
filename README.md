@@ -42,6 +42,8 @@ La fábrica vive en `~/.config/opencode/` y se compone de:
   propuesta de aprobación por severidad y rondas agotadas.
 - `opencode.example.json`: plantilla de configuración sin claves ni rutas
   personales.
+- `.github/workflows/ci.yml`: tipos, pruebas unitarias del plugin y build de la
+  consola en GitHub Actions, sin PostgreSQL ni OpenCode.
 
 La idea: cada tarea pasa por compuertas deterministas, revisores independientes
 y un cierre con evidencia. El orquestador no puede aprobar su propio trabajo ni
@@ -527,8 +529,8 @@ archivo fuera de `files_owned`.
 |---|---|---|
 | `project_detect` | Comandos de versión y lectura de manifiestos. | Sin escritura. |
 | `run_checks` | `install`, `lint`, `typecheck`, `test`, `build` del perfil. | `shell`; pide permiso y aplica timeout. |
-| `run_gates` | Las mismas compuertas más cobertura, seguridad, dependencias, etc. | `shell`; registra evidencia en `gate_runs`. |
-| `security_scan` | `semgrep`, `gitleaks`, `osv-scanner`, `trivy`. | `shell`; offline por defecto; online solo si se pide. |
+| `run_gates` | Las mismas compuertas más cobertura, seguridad, dependencias, etc. | `shell`; registra evidencia en `gate_runs`. En `baseline` exige `confirmed` y la autorización `factory.baseline`. |
+| `security_scan` | `semgrep`, `gitleaks`, `osv-scanner`, `trivy`. | `shell`; offline por defecto; resultados en archivo temporal privado; online solo si se pide. |
 | `git_branch` | `git switch` / `git switch -c`. | `shell`; rechaza ramas protegidas. |
 | `git_commit` | `git add` y `git commit`. | Acción `git.commit`; solo rama no protegida; sin push. |
 | `review_submit` | Escritura en `review_runs`. | Solo revisores; el orquestador no puede. |
@@ -574,11 +576,23 @@ Detalles:
   como `pass`.
 - `baseline` en onboarding; solo los hallazgos nuevos bloquean. La deuda previa
   se reporta aparte.
+- **Una baseline solo se guarda con aprobación humana.** `run_gates` exige
+  `mode: "baseline"` + `confirmed: true` y, además, pide la autorización
+  `factory.baseline` en el runtime: el agente no puede concedérsela. Si se
+  rechaza o no hay cliente interactivo, la baseline no se toca.
+- **Sin aprobación no hay enmascaramiento.** Una línea base antigua o escrita
+  sin aprobación no convierte fallos en deuda: siguen bloqueando. Para
+  aceptar deuda existente, el humano aprueba una baseline nueva.
+- El `gate_run` de una baseline que registra fallos se guarda como `fail`, no
+  como `pass`, aunque el baseline se haya guardado.
 - Política por defecto: `build`, `lint`, `typecheck`, `test`, secretos y
   vulnerabilidades críticas/altas bloquean; cobertura avisa. Se puede cambiar
   por proyecto con `quality_policy_set` y confirmación explícita.
 - PHP sin Xdebug/PCOV: cobertura `skipped` con razón.
-- Si un escáner falla, la compuerta de seguridad es `error`, no `pass`.
+- Si un escáner falla, la compuerta de seguridad es `error`, no `pass`. Los
+  resultados JSON de Semgrep, OSV y Trivy se escriben en un archivo temporal
+  privado (0700/0600, tope de 64 MB, borrado al terminar): nunca se parsea una
+  captura recortada y un archivo ausente o ilegible cuenta como `error`.
 
 ## Informe de cierre, tokens y coste
 
@@ -655,7 +669,9 @@ Si el problema no está aquí, abre un issue con el resultado de `factory_doctor
 | La consola no pide login | No hay contraseña configurada | Definir `FACTORY_UI_PASSWORD` o `FACTORY_UI_REQUIRE_AUTH=1`. |
 | La consola no arranca en `4173` | El puerto ya está ocupado (dev y producción usan el mismo) | Parar el otro proceso o cambiar `FACTORY_UI_PORT`. |
 | Semgrep aparece como `missing` | Los packs no se descargan solos por su licencia | Ejecutar `scripts/fetch-semgrep-packs.sh` (requiere red). Sin packs la compuerta no es `pass`. |
-| La compuerta de seguridad da `error` con `no se pudo parsear la salida JSON` | La salida JSON de Trivy/OSV supera el límite de captura de 64 KB y se recorta (`exec.ts`), así que el parser falla | Es un defecto conocido (ver `docs/open-source-audit.md`, P1-6). Mientras no se corrija, ejecuta el escáner a mano sobre un subdirectorio y lee la evidencia: la compuerta no puede llegar a `pass`. |
+| `run_gates` rechaza `mode: "baseline"` | Falta `confirmed: true` o el humano rechazó la autorización `factory.baseline` | Pedir aprobación explícita. La línea base no se modifica sin ella y la deuda previa no se enmascara. |
+| La compuerta de seguridad da `error` con `sin resultado estructurado legible` | El escáner no escribió su JSON, superó el tope de 64 MB, faltó espacio en el temporal o murió por timeout | Un resultado ausente o ilegible es `error`, nunca `pass`. Ejecutar el escáner a mano y revisar `/tmp` y los permisos. |
+| La compuerta de seguridad marca secretos que no están versionados | `gitleaks` escanea el árbol de trabajo, no el índice, y encuentra copias locales ignoradas | Comportamiento actual (ver P2-10 en `docs/open-source-audit.md`): limpia o mueve esas copias, o usa un `.gitleaksignore`. |
 | `run_gates` falla en `test` con `Vitest failed to find the current suite` | El perfil del proyecto apunta a un comando de test que no es el del repo | En este repo: `npm --prefix ui run test`. Corregir el comando con `project_profile_set`. |
 | Worktrees huérfanos o con `.git` roto | Una tarea se interrumpió | `plan_resume` y `factory_doctor` los detectan; la limpieza final es manual. |
 | Cobertura en PHP aparece como `skipped` | No hay Xdebug ni PCOV | Instalar la extensión o aceptar el skip documentado. |

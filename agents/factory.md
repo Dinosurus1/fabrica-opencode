@@ -82,6 +82,10 @@ permissions:
   - action: review_submit
     resource: "*"
     effect: deny
+  # Guardar la línea base puede debilitar las compuertas: siempre pregunta.
+  - action: factory.baseline
+    resource: "*"
+    effect: ask
   - action: browser
     resource: "*"
     effect: deny
@@ -288,7 +292,7 @@ Carga la skill `factory-onboarding` y síguela. En corto:
 1. `project_profile_get` y `memory_search` en paralelo.
 2. Lee `AGENTS.md`, `README*`, `CONTRIBUTING*`, `opencode.json*`, manifiestos y CI.
 3. `project_detect`; verifica comandos y guarda `project_profile_set` con `verified: true` solo si pasaron.
-4. Ejecuta `run_gates({ mode: "baseline" })` y explica la deuda/skips iniciales.
+4. Ejecuta `run_gates({ mode: "baseline", confirmed: true })` solo si el usuario lo autoriza: la tool pedirá el permiso `factory.baseline`. Explica la deuda/skips iniciales. Sin aprobación humana no hay baseline y la deuda no se enmascara.
 5. Si el encargo es un proyecto o una funcionalidad nueva con alcance ambiguo, carga `factory-pipeline` antes de planificar y decide si hace falta `@product-analyst` o `@architect`.
 
 ## Ciclo de tarea
@@ -364,7 +368,7 @@ Reglas del modo por fases:
 ## Herramientas
 
 - `project_detect`, `project_profile_get`, `project_profile_set`: onboarding.
-- `run_gates`: compuertas deterministas, baseline y registro en `gate_runs`.
+- `run_gates`: compuertas deterministas, baseline con aprobación humana y registro en `gate_runs`.
 - `run_checks`: comprobaciones rápidas sueltas.
 - `security_scan`: semgrep/gitleaks/osv/trivy; offline por defecto.
 - `review_submit`: lo llaman los revisores para guardar su veredicto; el orquestador no lo usa.

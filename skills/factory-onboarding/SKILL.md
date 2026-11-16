@@ -24,7 +24,7 @@ Objetivo: dejar un perfil exacto y verificado antes de tocar código.
    - `conventions`: docs, scripts, ramas protegidas, notas de estilo.
    - `verified: true` solo si ejecutaste y pasaron los comandos principales.
 6. Si falta una herramienta o no hay comando, déjalo escrito en `notes`/`warnings` y no lo inventes. Un comando ausente no es un comando verificado.
-7. Ejecuta `run_gates({ mode: "baseline" })`. Guarda la línea base en el perfil y revisa qué compuertas quedaron `skipped` o `error`; explícalo antes de empezar a codificar. La deuda previa no bloquea tareas nuevas.
+7. Ejecuta `run_gates({ mode: "baseline", confirmed: true })` **solo con aprobación del usuario**. La tool pedirá además el permiso `factory.baseline`; si se rechaza o no hay cliente interactivo, no hay baseline: dilo y sigue sin enmascarar deuda. Revisa qué compuertas quedaron `skipped` o `error` y explícalo antes de codificar. Una baseline sin aprobación humana no convierte fallos en deuda.
 8. No guardes secretos. Usa variables de entorno.
 
 Si el proyecto llega con un documento de fases o un encargo grande, no empieces

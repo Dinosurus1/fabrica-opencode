@@ -26,9 +26,11 @@ hallazgo de ingesta, no lo "arregles" en silencio.
 
 - Si el perfil no está verificado, completa `factory-onboarding`: prueba los
   comandos reales y guarda `project_profile_set` con `verified: true`.
-- Ejecuta `run_gates({ mode: "baseline" })`. Registra qué compuertas pasan,
-  fallan, se omiten o dan error. La deuda previa no bloquea el plan, pero debe
-  quedar visible.
+- Ejecuta `run_gates({ mode: "baseline", confirmed: true })` **solo con
+  aprobación del usuario** (la tool pide el permiso `factory.baseline`).
+  Registra qué compuertas pasan, fallan, se omiten o dan error. La deuda previa
+  aprobada no bloquea el plan, pero debe quedar visible; sin aprobación no se
+  enmascara nada.
 - No inventes comandos que el repo no tenga.
 
 ## 3. Postura de seguridad

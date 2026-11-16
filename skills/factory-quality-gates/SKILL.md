@@ -26,11 +26,13 @@ Las lentas (`mutation`, `performance`) solo con `include_slow: true`.
 
 ## Línea base
 
-- En onboarding: `run_gates({ mode: "baseline" })`. Guarda fingerprints y cobertura en el perfil.
+- En onboarding: `run_gates({ mode: "baseline", confirmed: true })` **con aprobación humana explícita**. La tool pide también el permiso `factory.baseline`; el agente no puede concederlo. Sin aprobación no se guarda y no se enmascara nada.
+- Guarda fingerprints, cobertura y la aprobación en el perfil. Una baseline antigua sin aprobación ya no enmascara deuda: los fallos siguen bloqueando hasta que el humano apruebe una nueva.
+- El `gate_run` de una baseline con fallos se guarda como `fail`, no como `pass`.
 - En tareas: `run_gates({ mode: "check", task_id, iteration })`.
-- Solo los hallazgos **nuevos** bloquean. La deuda previa se reporta con `debt`.
+- Solo los hallazgos **nuevos** bloquean. La deuda previa, aprobada, se reporta con `debt`.
 - Una compuerta que ya fallaba/skipped en baseline y sigue igual es deuda, no un fallo nuevo.
-- No borres la baseline para "arreglar" una compuerta; si cambias el alcance, vuelve a ejecutar baseline y explica por qué.
+- No borres la baseline para "arreglar" una compuerta; si cambias el alcance, pide aprobación, vuelve a ejecutar baseline y explica por qué. Nunca la rearmes para que una tarea cierre.
 
 ## Política
 

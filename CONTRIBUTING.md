@@ -48,6 +48,10 @@ cd plugins/factory
 npm ci
 ./node_modules/.bin/tsc -p tsconfig.json --noEmit
 
+# Pruebas unitarias del plugin y las tools (node --test, sin base de datos)
+cd plugins/factory
+npm test
+
 # Consola web: tipos + Vitest + build
 cd ui
 npm ci
@@ -59,9 +63,14 @@ npm run test:e2e
 ```
 
 Estado conocido a la fecha de este documento: `tsc` del plugin termina con
-exit 0, Vitest pasa 14 archivos y 77 pruebas, y el build de `ui/` genera `dist/`.
-Si una compuerta no se puede ejecutar en tu entorno, dilo en el PR: un skip no
-es un pase.
+exit 0, `npm --prefix plugins/factory test` pasa 18 pruebas, Vitest pasa 14
+archivos y 77 pruebas, y el build de `ui/` genera `dist/`. Si una compuerta no
+se puede ejecutar en tu entorno, dilo en el PR: un skip no es un pase.
+
+La integración continua (`.github/workflows/ci.yml`) ejecuta los tipos y las
+pruebas del plugin y `npm run check` de la consola en cada push y pull request.
+**No** ejecuta E2E ni pruebas que necesiten PostgreSQL u OpenCode: eso se queda
+como verificación local y no debe simularse en CI.
 
 Los E2E abren un navegador real y necesitan la configuración descrita en
 [`ui/README.md`](ui/README.md). No los ejecutes contra una base de datos
@@ -144,13 +153,15 @@ Las tools viven en `tools/factory/*.ts` y se registran en `tools/factory/index.t
   interpoles identificadores ni fragmentos de SQL con entrada externa.
 - Una tool que escribe en PostgreSQL debe ser idempotente o registrar su efecto
   de forma auditable.
-- Añade pruebas cuando puedas. Hoy `tools/factory/` no tiene pruebas propias; un
-  PR que empiece a cubrir una función pura (por ejemplo severidad, ruteo o
-  validación de rutas) es especialmente bienvenido.
+- Añade pruebas cuando puedas. `tools/factory/*.test.ts` se ejecuta con
+  `node --test` (sin base de datos) y es el sitio natural para funciones puras
+  como severidad, ruteo, rutas o política de baseline.
 
 ## Contribuir con pruebas
 
-- Vitest para utilidades y componentes (`ui/src/**/*.test.ts[x]`).
+- `node --test` para las tools y utilidades de la fábrica
+  (`tools/factory/*.test.ts`); no necesita PostgreSQL ni OpenCode.
+- Vitest para utilidades y componentes de la consola (`ui/src/**/*.test.ts[x]`).
 - Playwright para flujos de consola (`ui/e2e/*.spec.ts`).
 - Prioriza casos de borde y entradas inválidas sobre repetir el camino feliz.
 - No inventes resultados: si una prueba queda `skipped`, explica por qué.

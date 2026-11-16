@@ -27,17 +27,18 @@ barrera** y de **verificación ausente**:
 | Prioridad | Hallazgo | Estado |
 |---|---|---|
 | P0 | El archivo `LICENSE` mezclaba los créditos opcionales con el texto MIT | **Corregido** |
-| P1 | `run_gates({mode:"baseline"})` rearma la línea base sin confirmación y desactiva bloqueantes | Pendiente (requiere aprobación) |
-| P1 | Cero pruebas en `tools/factory/` (32 archivos) y en `plugins/factory/` | Pendiente |
-| P1 | Sin CI: ninguna compuerta se ejecuta en el servidor | Pendiente |
+| P1 | `run_gates({mode:"baseline"})` rearma la línea base sin confirmación y desactiva bloqueantes | **Corregido** |
+| P1 | Cero pruebas en `tools/factory/` (32 archivos) y en `plugins/factory/` | **Parcial**: 18 pruebas nuevas |
+| P1 | Sin CI: ninguna compuerta se ejecuta en el servidor | **Corregido** |
 | P1 | El perfil del proyecto era de un proyecto sintético y su comando de test era inválido | **Corregido** |
 | P1 | Desinstalación y migraciones documentadas solo en parte | **Documentado**; falta decidir si 010 entra en el runner |
-| P1 | La compuerta de seguridad no puede llegar a `pass`: el JSON de Trivy supera el límite de captura de 64 KB | Pendiente |
-| P2 | 9 hallazgos de refuerzo (waivers, permisos de revisores, RPC, rutas, dependencias) | Pendiente |
+| P1 | La compuerta de seguridad no podía llegar a `pass`: el JSON de Trivy se cortaba a 64 KB | **Corregido**; sigue en `error` por Semgrep ausente |
+| P2 | 10 hallazgos de refuerzo (waivers, permisos de revisores, RPC, rutas, dependencias, escaneo) | Pendiente |
 | P3 | 7 mejoras de portabilidad, higiene y documentación | Parcial |
 
 La licencia, los textos de comunidad y la experiencia de instalación se
-corrigieron en esta auditoría. El código **no** se modificó.
+corrigieron en la primera fase. En la segunda (2026-11-16) se corrigieron
+P1-1, P1-3 y P1-6 con pruebas y CI; P1-2 queda parcialmente cubierto.
 
 ## P0 — Licencia
 
@@ -86,18 +87,36 @@ explícita «es una cortesía, no una condición de la licencia MIT».
 **Impacto**: un agente puede convertir los fallos actuales (lint, test,
 seguridad) en «deuda de baseline» sin aprobación y hacer que las compuertas
 posteriores reporten `pass`. `task_close` y `subtask_integrate` consumen ese
-estado, así que el cierre quedaría en verde. **No es teórico**: en esta misma
-sesión, `run_gates({mode:"baseline"})` guardó un `test` en `fail` como deuda.
+estado, así que el cierre quedaría en verde. **No es teórico**: en la sesión de
+auditoría, `run_gates({mode:"baseline"})` guardó un `test` en `fail` como deuda.
 
-**Por qué no se corrigió**: requiere cambiar el contrato de la tool (nuevo
-campo `confirmed` o acción de permiso `baseline.save`), y eso afecta a todos los
-agentes y a la skill `factory-onboarding`. Es un cambio de comportamiento, no
-documental. Decisión pendiente del mantenedor.
+**Corrección aplicada (2026-11-16)**:
 
-**Recomendación**: exigir `confirmed=true` para `mode: "baseline"`,
-registrar quién lo pidió en `gate_runs` y no marcar `status: "pass"` cuando el
-baseline contiene fallos; como mínimo, `status: "baseline"` con la lista de
-fallos archivados.
+- Se auditó la superficie: la única ruta que escribe `baseline` es
+  `run_gates` → `db.setBaseline` (`tools/factory/gates.ts`). La UI, el RPC y
+  `project_profile_set` no la tocan.
+- `run_gates({mode:"baseline"})` exige ahora `confirmed: true`
+  (`tools/factory/baseline-policy.ts`, `baselineRequestGuard`). Sin él falla con
+  instrucciones y **no** llama a ninguna compuerta.
+- Además pide una autorización humana al runtime de permisos
+  (`action: "factory.baseline"`, sin `save` para que vuelva a preguntar). Si se
+  rechaza o no hay cliente interactivo, la baseline no se escribe. El agente no
+  puede conceder ese permiso; `agents/factory.md` lo declara `ask`.
+- **Fail-closed**: `applyBaseline` solo enmascara deuda si la baseline guarda
+  `approval.via === "permission"`. Cualquier baseline anterior o manipulada deja
+  de enmascarar. En la primera ejecución real, `lint` (skipped y bloqueante)
+  volvió a `blocking: true` con la nota «deuda de baseline sin aprobación
+  humana; no se enmascara».
+- El `gate_run` de una baseline que registra fallos se guarda como `fail` (no
+  `pass`) con la lista de fallos, y la baseline conserva el resumen anterior.
+- Pruebas: `tools/factory/baseline-policy.test.ts` (5 casos: check no exige,
+  baseline sin/con confirmación, tipos estrictos, aprobación manipulada,
+  estado que no oculta fallos).
+
+**Límite conocido**: este repositorio declara la regla de permiso y confía en
+que el motor de OpenCode la evalúe; su semántica no vive aquí y no se pudo
+verificar de extremo a extremo. La segunda capa (fail-closed sin aprobación)
+protege incluso si el motor no preguntara.
 
 ### P1-2 · Sin pruebas para el núcleo de la fábrica
 
@@ -116,8 +135,12 @@ ejecución real.
 
 **Recomendación**: empezar por funciones puras y baratas de probar:
 `paths.ts` (`slugify`, `inside`, `isSafeBranchName`), `review-severity.ts`,
-`routing.ts`, `usage.ts` (cálculo de coste) y `profile-recommend.ts`. Un runner
-de Vitest en la raíz o en `tools/factory` desbloquea el resto.
+`routing.ts`, `usage.ts` (cálculo de coste) y `profile-recommend.ts`.
+
+**Estado 2026-11-16 (parcial)**: se añadió un runner sin dependencias nuevas
+(`tsc -p plugins/factory/tsconfig.tests.json` + `node --test`), un script
+`npm test` y 18 pruebas para lo tocado en esta entrega (`exec`, `temp`,
+`baseline-policy`). El resto del núcleo sigue sin cobertura.
 
 ### P1-3 · Sin integración continua
 
@@ -130,10 +153,11 @@ workflow.
 lo comprueba. En un repositorio público, el primer PR externo puede romper el
 build sin que nadie lo vea hasta el merge.
 
-**Recomendación**: un workflow mínimo sin base de datos:
-`npm --prefix plugins/factory ci` → `tsc -p plugins/factory/tsconfig.json`;
-`npm --prefix ui ci` → `npm --prefix ui run check`. No requiere PostgreSQL ni
-secretos. Añadir el E2E es un paso posterior (necesita navegadores y servidor).
+**Corrección aplicada (2026-11-16)**: `.github/workflows/ci.yml` con dos jobs
+sin servicios ni secretos: `plugin` (npm ci, `tsc`, `npm test`) y `console`
+(npm ci, `npm run check`). Permisos `contents: read`. El E2E y todo lo que
+necesita PostgreSQL u OpenCode queda fuera a propósito y documentado en
+`CONTRIBUTING.md`.
 
 ### P1-4 · Perfil del proyecto desactualizado (corregido)
 
@@ -151,9 +175,10 @@ Error [ERR_MODULE_NOT_FOUND]: Cannot find module '.../ui/src/lib/commands'
 comprobados (ver §Pruebas ejecutadas). El nuevo `test` es
 `npm --prefix ui run test`.
 
-**Riesgo residual**: la línea base guardada durante esta sesión aún contiene el
-`test` fallido como deuda, por el mecanismo de P1-1. Conviene regenerarla con
-`run_gates({mode:"baseline"})` después de decidir P1-1.
+**Riesgo residual**: la línea base guardada durante la sesión de auditoría no
+tiene aprobación humana, así que ya **no** enmascara deuda (P1-1). Para aceptar
+la deuda existente hay que aprobar una baseline nueva; eso requiere una persona,
+no un agente.
 
 ### P1-5 · Desinstalación y migraciones documentadas a medias
 
@@ -210,8 +235,32 @@ recortada: escribir la salida a un archivo temporal y parsearla, o subir el
 límite solo para `security_scan` (p. ej. 16 MB) y recortar únicamente la
 evidencia legible. Añadir una prueba con un JSON sintético de más de 64 KB.
 
-**No corregido**: cambia `exec.ts`, que usan todas las tools, y requiere
-pruebas de regresión.
+**Corrección aplicada (2026-11-16)**:
+
+- `runCommand` acepta `stdoutFile`: crea el archivo con `openSync(..., "wx",
+  0600)` **antes** de lanzar el proceso (si existe, no se sobrescribe y el
+  comando ni se ejecuta), vuelca stdout ahí, no lo acumula en memoria y aplica
+  un tope por defecto de 64 MB; al superarlo mata el grupo de procesos y
+  devuelve error. La captura en memoria sigue acotada a 64 KB para el resto de
+  tools.
+- `tools/factory/temp.ts`: directorio temporal `0700`, archivo `0600`, lectura
+  con tope, rechazo de symlinks y de no regulares, parseo JSON con error
+  explícito («JSON inválido o truncado») y borrado en `finally`.
+- `security.ts`: Semgrep, OSV-Scanner y Trivy escriben su JSON en ese archivo;
+  el parser lee el archivo completo. Un archivo ausente, truncado, ilegible o
+  un JSON inválido se marca `error` y **nunca** `ok` con cero hallazgos. Se
+  registra `outputBytes` por escáner.
+- Pruebas: `tools/factory/exec.test.ts` (resultado de 200 KB completo, tope,
+  timeout, exit ≠ 0, archivo preexistente, comando inexistente, captura en
+  memoria) y `tools/factory/temp.test.ts` (JSON > 64 KB, JSON inválido,
+  ausente, tope, symlink, permisos y limpieza). 18 casos en total.
+
+**Verificación real**: `run_gates({ gates: ["security"] })` pasó de `error`
+con `no se pudo parsear la salida JSON` a ejecutar Trivy correctamente
+(`status: findings`) y devolver 23 hallazgos (5 altos de gitleaks en archivos
+ignorados, 4 medios de OSV y 14 medios de Trivy en lockfiles). La compuerta
+sigue en `error` **solo** porque `semgrep` no está instalado en el `PATH`
+(P2-7), no por el parseo.
 
 ## P2 — Refuerzo de la superficie sensible
 
@@ -277,7 +326,8 @@ OpenCode y no añadir `glob`/`minimatch` propios.
 `semgrep` no está en el `PATH` (`command not found`). La compuerta lo reporta
 como `missing`, que es el comportamiento correcto. **Recomendación**: documentar
 la instalación del binario (no solo `scripts/fetch-semgrep-packs.sh`) en los
-requisitos.
+requisitos. Es la única causa de que `security` siga en `error` en este equipo
+tras corregir P1-6; el ruido de gitleaks sobre archivos ignorados es P2-10.
 
 ### P2-8 · Sin versionado ni changelog
 
@@ -297,6 +347,22 @@ ejecutan con `spawn` y `shell: true` tras `permission.assert`. El usuario
 aprueba el comando la primera vez; después se ejecuta en cada compuerta.
 **Recomendación**: marcar `verified: false` al cambiar un comando y mostrar el
 diff en la aprobación.
+
+### P2-10 · El escaneo de seguridad no respeta `.gitignore`
+
+**Evidencia**: `securityGate` escanea `.` y `gitleaks` recorre el árbol de
+trabajo, no el índice. En este repositorio devuelve 5 hallazgos **altos** que
+son locales y están ignorados por git (`service.json`, los packs y un backup).
+Con `policy.severity.high = true` (default), la compuerta queda bloqueante.
+
+**Impacto**: un repositorio con copias locales de secretos no puede cerrar
+tareas aunque el árbol versionado esté limpio. El ruido empuja a ignorar la
+compuerta, que es peor que el problema.
+
+**Recomendación**: escanear el snapshot versionado (`git archive` o
+`git ls-files`) y reportar los archivos ignorados aparte, o permitir un
+`.gitleaksignore` explícito por proyecto. No se implementó: cambia el alcance
+del escaneo y podría ocultar un secreto real.
 
 ## P3 — Higiene y portabilidad
 
@@ -370,27 +436,34 @@ No todo son hallazgos. Lo siguiente se leyó y se confirma:
 
 ## Pruebas ejecutadas
 
-Todas se ejecutaron en esta máquina, sobre `623ae02` + los cambios de esta
-auditoría. Ninguna modifica datos de la base salvo el baseline de `run_gates`
-(ver P1-1).
+Todas se ejecutaron en esta máquina. La primera tanda, sobre `623ae02` + los
+cambios documentales; la segunda, sobre la corrección de P1-1/P1-6. El único
+cambio en la base es el baseline de `run_gates` de la primera tanda (sin
+aprobación, ya no enmascara nada).
 
 | Comando | Resultado | Limitación |
 |---|---|---|
 | `git status --porcelain` | Limpio | — |
-| `plugins/factory/node_modules/.bin/tsc -p plugins/factory/tsconfig.json --noEmit` | exit 0 | No ejecuta nada; solo tipos. |
+| `plugins/factory/node_modules/.bin/tsc -p plugins/factory/tsconfig.json --noEmit` | exit 0 | Solo tipos. |
+| `npm --prefix plugins/factory test` (`tsc -p tsconfig.tests.json` + `node --test`) | 18/18 pruebas; 452 ms | Cubre `exec`, `temp` y `baseline-policy`; no el resto del núcleo. |
 | `npm --prefix ui run check` (`tsc --noEmit` + `vitest run` + `vite build`) | OK: 14 archivos, 77 pruebas, build en 284 ms; bundle principal 287,65 kB | No cubre `tools/factory`. |
-| `run_gates({mode:"baseline"})` | 1 pass, 1 fail, 10 skipped, 1 error | El `fail` era el comando de test obsoleto; el `error`, el JSON de Trivy recortado (P1-6). |
-| `factory_doctor` | 103 `ok`, 7 `warn`, 0 `error`; `schema_version=9`; sin worktrees huérfanos | Los 7 avisos: Semgrep no está en el `PATH` y 6 agentes usan un modelo distinto al del frontmatter porque hay un perfil MAM aplicado. Es el comportamiento documentado, no un fallo. |
-| `gitleaks` (vía `run_gates`) | Solo archivos ignorados: `service.json`, packs, backup | Es el resultado esperado y documentado. |
+| `run_gates({ gates: ["security"] })` antes de la corrección | `error`: `no se pudo parsear la salida JSON` | Trivy con 613 KB de JSON recortado a 64 KB. |
+| `run_gates({ gates: ["security"] })` después de la corrección | Trivy `findings`; 23 hallazgos (5 altos de gitleaks, 4 medios de OSV, 14 medios de Trivy); sigue `error` por `semgrep` ausente | Los altos de gitleaks están en archivos ignorados y documentados. |
+| `run_gates` check completo tras el cambio | 3 pass, 9 skipped, 1 error; `lint` recupera `blocking: true` con «deuda de baseline sin aprobación humana; no se enmascara» | Evidencia en vivo del fail-closed de P1-1. |
+| `run_gates({mode:"baseline"})` sin `confirmed` | Rechazado antes de ejecutar compuertas | Prueba unitaria + mensaje de la tool. |
+| `factory_doctor` | 103 `ok`, 7 `warn`, 0 `error`; `schema_version=9`; sin worktrees huérfanos | Los 7 avisos: Semgrep no está en el `PATH` y 6 agentes usan un modelo distinto al del frontmatter porque hay un perfil MAM aplicado. |
+| `gitleaks` (vía `run_gates`) | Solo archivos ignorados: `service.json`, packs, backup | Resultado esperado y documentado. |
 | `osv-scanner` offline (vía `run_gates`) | 4 avisos moderados transitivos | Solo lockfiles del plugin. |
-| `npm --prefix ui run test:e2e` (se ejecutó al configurar `quality.e2e` en el perfil y se retiró después) | 6/6 pruebas en 37,7 s, con build previo | Usa Chromium del sistema y crea/borra sesiones `E2E …` en el OpenCode local; no se repetirá mientras `quality.e2e` esté vacío. |
+| `npm --prefix ui run test:e2e` (se ejecutó al configurar `quality.e2e` y se retiró después) | 6/6 pruebas en 37,7 s, con build previo | Usa Chromium del sistema y crea/borra sesiones `E2E …` en el OpenCode local; no se repetirá mientras `quality.e2e` esté vacío. |
 | Cobertura | **No ejecutada** | No hay comando de cobertura en el perfil. |
 | Migraciones 010 | **No ejecutadas** | Requieren PostgreSQL real y aprobación; no se tocó la base. |
 
 **Lo que no se pudo verificar**: que el motor de permisos de OpenCode evalúe de
-forma efectiva `review_submit`, `shell`, `git.commit` y `edit` antes de ejecutar
-las tools (es core externo); el comportamiento bloqueante de
-`permission.asked`; y los permisos de archivo de `service.json`.
+forma efectiva `factory.baseline`, `review_submit`, `shell`, `git.commit` y
+`edit` antes de ejecutar las tools (es core externo); el comportamiento
+bloqueante de `permission.asked`; y los permisos de archivo de `service.json`.
+No se intentó aprobar una baseline real: habría requerido una persona en el
+cliente interactivo y no se simuló.
 
 ## Licencias y terceros
 
@@ -422,9 +495,9 @@ las tools (es core externo); el comportamiento bloqueante de
 | Migraciones 004-007 en modo por fases | `README.md` | **Desactualizado** (P1-5) |
 | «Decidir licencia» antes de publicar | `SECURITY.md` | **Corregido** en esta auditoría |
 
-## Cambios implementados en esta auditoría
+## Cambios implementados
 
-Solo documentación, licencia y configuración verificable:
+**Fase documental (primera entrega)**:
 
 1. `LICENSE`: texto MIT canónico; créditos movidos a README.
 2. `README.md`: inicio rápido, arquitectura, solución de problemas, índice de
@@ -446,24 +519,39 @@ Solo documentación, licencia y configuración verificable:
 11. Perfil del proyecto en PostgreSQL: stack, comandos verificados y notas
     reales (`verified: true`).
 
-No se modificó código funcional, ni migraciones, ni datos, ni la configuración
-global de OpenCode.
+**Fase de corrección (segunda entrega, 2026-11-16)**:
+
+12. `tools/factory/baseline-policy.ts` + `gates.ts`: baseline con
+    `confirmed` y autorización `factory.baseline`; fail-closed sin aprobación;
+    `gate_run` honesto y baseline anterior archivada.
+13. `agents/factory.md` y skills `factory-onboarding`, `factory-quality-gates`
+    y `factory-intake`: contrato nuevo y prohibición de rearmar la baseline
+    para cerrar.
+14. `tools/factory/exec.ts` + `tools/factory/temp.ts` + `security.ts`:
+    resultados de escáneres en archivos privados con tope, limpieza y error
+    explícito; `outputBytes` por escáner.
+15. Pruebas: `baseline-policy.test.ts`, `exec.test.ts`, `temp.test.ts` y el
+    runner `npm test` (`tsconfig.tests.json`, sin dependencias nuevas).
+16. `.github/workflows/ci.yml`: tipos, pruebas del plugin y `npm run check`.
+17. `README.md`, `CONTRIBUTING.md` y `SECURITY.md`: semántica nueva, comandos
+    de prueba y qué cubre el CI.
+
+No se modificaron migraciones ni datos, ni la configuración global de OpenCode.
+El único cambio en PostgreSQL es el perfil del proyecto (fase 1).
 
 ## Recomendaciones no implementadas (y por qué)
 
 | # | Recomendación | Motivo para no aplicarla ahora |
 |---|---|---|
-| 1 | Exigir `confirmed` en `run_gates` baseline | Cambia el contrato de una tool y afecta a los agentes y skills; requiere decisión y pruebas. |
-| 2 | Exigir `confirmed` en waivers de `task_close` | Cambia el flujo de cierre documentado. |
-| 3 | Verificar el agente en `review_submit` | Requiere conocer la API de contexto y probarlo con sesiones reales. |
-| 4 | Permisos restrictivos en sesiones de revisores | Cambio de comportamiento en `review_run`; hay que validar que los revisores sigan pudiendo leer. |
-| 5 | Workflow de CI mínimo | Afecta a la automatización del repositorio; el usuario pidió no añadir infraestructura sin necesidad. |
-| 6 | Pruebas de `tools/factory` | Requiere elegir runner y refactorizar funciones para inyectar dependencias. |
-| 7 | Restringir `/api/repo/status` a raíces permitidas | Cambio funcional en la consola; conviene decidir la lista de raíces. |
-| 8 | Automatizar la migración 010 en el runner | Ya está documentada como manual; moverla al runner cambia el arranque del plugin y requiere probarla con una base real. |
-| 9 | No truncar la salida JSON de los escáneres (P1-6) | `exec.ts` lo usan todas las tools; requiere subir el límite por escáner y una prueba de regresión con un JSON grande. |
-| 10 | Tags, releases y `CHANGELOG.md` | Decisión editorial del mantenedor. |
-| 11 | Sustituir `opencode-go` en los 13 agentes por un perfil neutro | Cambia la configuración por defecto de todos los agentes. |
+| 1 | Exigir `confirmed` en waivers de `task_close` | Cambia el flujo de cierre documentado. |
+| 2 | Verificar el agente en `review_submit` | Requiere conocer la API de contexto y probarlo con sesiones reales. |
+| 3 | Permisos restrictivos en sesiones de revisores | Cambio de comportamiento en `review_run`; hay que validar que los revisores sigan pudiendo leer. |
+| 4 | Pruebas del resto de `tools/factory` | Hay runner y 18 casos; falta cubrir paths, severidad, ruteo, presupuesto y MAM. |
+| 5 | Restringir `/api/repo/status` a raíces permitidas | Cambio funcional en la consola; conviene decidir la lista de raíces. |
+| 6 | Automatizar la migración 010 en el runner | Ya está documentada como manual; moverla al runner cambia el arranque del plugin y requiere probarla con una base real. |
+| 7 | Tags, releases y `CHANGELOG.md` | Decisión editorial del mantenedor. |
+| 8 | Sustituir `opencode-go` en los 13 agentes por un perfil neutro | Cambia la configuración por defecto de todos los agentes. |
+| 9 | Instalar Semgrep en este equipo | Es un binario del sistema; requiere consentimiento y no se instala solo. |
 ## Fuera de alcance
 
 - Repetir el E2E, cobertura, mutación o rendimiento.
