@@ -15,8 +15,8 @@
  */
 
 import { accessSync, constants, existsSync, readdirSync } from "node:fs";
-import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { realpath } from "node:fs/promises";
+import { homedir } from "node:os";
 import {
   delimiter,
   dirname,
@@ -29,6 +29,7 @@ import {
 import { fileURLToPath } from "node:url";
 import type { FactoryDb, FactoryProfile, ProjectRef } from "./db.js";
 import { redact, runCommand, shellQuote, stripAnsi, tail } from "./exec.js";
+import { DEFAULT_MAX_RESULT_BYTES, createPrivateTempDir, readTextFileCapped, removeTempDir } from "./temp.js";
 import { fail, ok, type ToolDef } from "./types.js";
 
 export interface SecurityToolsDeps {
@@ -62,6 +63,8 @@ interface ScannerResult {
   skippedReason?: string;
   network: "none" | "rules-fetch" | "api" | "db-download";
   config?: string;
+  /** Bytes del resultado estructurado leído del archivo temporal. */
+  outputBytes?: number;
 }
 
 const SCANNER_HINTS: Record<ScannerName, string> = {
@@ -569,9 +572,15 @@ export async function runSecurityScan(
 
           let tempDir: string | null = null;
           let gitleaksReportPath: string | undefined;
+          let resultFile: string | undefined;
           if (name === "gitleaks") {
-            tempDir = await mkdtemp(join(tmpdir(), "opencode-gitleaks-"));
+            tempDir = await createPrivateTempDir("opencode-gitleaks-");
             gitleaksReportPath = join(tempDir, "report.json");
+          } else {
+            // La salida JSON va a un archivo privado: nunca pasa por la captura
+            // recortada que se envía al modelo.
+            tempDir = await createPrivateTempDir(`opencode-${name}-`);
+            resultFile = join(tempDir, "result.json");
           }
 
           try {
@@ -613,15 +622,36 @@ export async function runSecurityScan(
             });
 
             const timeout = name === "trivy" ? 600_000 : 300_000;
-            const result = await runCommand(plan.command, project.directory, timeout);
+            const result = await runCommand(
+              plan.command,
+              project.directory,
+              timeout,
+              resultFile
+                ? { stdoutFile: resultFile, maxStdoutBytes: DEFAULT_MAX_RESULT_BYTES }
+                : {},
+            );
             let raw = result.stdout || result.stderr;
+            let outputBytes = result.stdoutBytes;
+            let readError: string | null = null;
 
             if (name === "gitleaks" && gitleaksReportPath) {
               try {
-                raw = await readFile(gitleaksReportPath, "utf8");
+                const report = await readTextFileCapped(gitleaksReportPath);
+                raw = report.text;
+                outputBytes = report.bytes;
               } catch {
                 // Si no hay informe, usamos stdout/stderr para diagnosticar.
                 raw = result.stdout || result.stderr;
+              }
+            } else if (resultFile && !result.timedOut && !result.error) {
+              try {
+                const read = await readTextFileCapped(resultFile);
+                raw = read.text;
+                outputBytes = read.bytes;
+              } catch (error) {
+                readError =
+                  `sin resultado estructurado legible: ${error instanceof Error ? error.message : String(error)}`;
+                raw = "";
               }
             }
 
@@ -630,7 +660,12 @@ export async function runSecurityScan(
             let error: string | null = null;
             let skippedReason: string | undefined;
 
-            if (result.timedOut) {
+            if (readError) {
+              // Un resultado ausente, truncado o ilegible es un fallo, nunca un
+              // «ok» con cero hallazgos.
+              status = "error";
+              error = readError;
+            } else if (result.timedOut) {
               status = "timeout";
               error = `timeout tras ${result.durationMs} ms`;
             } else if (result.error) {
@@ -669,9 +704,10 @@ export async function runSecurityScan(
               skippedReason,
               network: plan.network,
               config: plan.config,
+              outputBytes,
             });
           } finally {
-            if (tempDir) await rm(tempDir, { recursive: true, force: true }).catch(() => {});
+            await removeTempDir(tempDir);
           }
         }
 
