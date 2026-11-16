@@ -1043,7 +1043,8 @@ export function createGatesTools(deps: GatesToolsDeps): ToolDef[] {
           const recordedFailures = results
             .filter((result) => result.status === "fail" || result.status === "error")
             .map((result) => ({ gate: result.gate, status: result.status }));
-          await deps.db.setBaseline(project.projectId, savedBaseline);
+          // Primero la evidencia y después la baseline: si la segunda escritura
+          // falla, queda el gate_run registrado para diagnosticarlo.
           await deps.db.createGateRun({
             projectId: project.projectId,
             taskId,
@@ -1057,6 +1058,15 @@ export function createGatesTools(deps: GatesToolsDeps): ToolDef[] {
             gitBranch: branch,
             gitCommit: commit,
           });
+          try {
+            await deps.db.setBaseline(project.projectId, savedBaseline);
+          } catch (error) {
+            return fail(
+              `El gate_run quedó registrado, pero la línea base no se pudo guardar: ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+            );
+          }
           return ok({
             ok: baselineStatus === "pass",
             status: baselineStatus,

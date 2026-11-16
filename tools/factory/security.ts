@@ -29,7 +29,7 @@ import {
 import { fileURLToPath } from "node:url";
 import type { FactoryDb, FactoryProfile, ProjectRef } from "./db.js";
 import { redact, runCommand, shellQuote, stripAnsi, tail } from "./exec.js";
-import { DEFAULT_MAX_RESULT_BYTES, createPrivateTempDir, readTextFileCapped, removeTempDir } from "./temp.js";
+import { DEFAULT_MAX_RESULT_BYTES, createPrivateTempDir, readTextFileCapped, removeTempDir, requireStructuredText } from "./temp.js";
 import { fail, ok, type ToolDef } from "./types.js";
 
 export interface SecurityToolsDeps {
@@ -637,16 +637,19 @@ export async function runSecurityScan(
             if (name === "gitleaks" && gitleaksReportPath) {
               try {
                 const report = await readTextFileCapped(gitleaksReportPath);
-                raw = report.text;
+                raw = requireStructuredText(report);
                 outputBytes = report.bytes;
-              } catch {
-                // Si no hay informe, usamos stdout/stderr para diagnosticar.
-                raw = result.stdout || result.stderr;
+              } catch (error) {
+                // Gitleaks escribe el informe aunque no haya hallazgos; si no
+                // está, la ejecución no es fiable y se reporta como error.
+                readError =
+                  `sin informe de gitleaks legible: ${error instanceof Error ? error.message : String(error)}`;
+                raw = "";
               }
             } else if (resultFile && !result.timedOut && !result.error) {
               try {
                 const read = await readTextFileCapped(resultFile);
-                raw = read.text;
+                raw = requireStructuredText(read);
                 outputBytes = read.bytes;
               } catch (error) {
                 readError =

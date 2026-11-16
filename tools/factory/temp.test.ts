@@ -13,6 +13,7 @@ import {
   readJsonFileCapped,
   readTextFileCapped,
   removeTempDir,
+  requireStructuredText,
 } from "./temp.js";
 
 test("crea un directorio privado y lo elimina", async () => {
@@ -70,8 +71,7 @@ test("rechaza un archivo ausente", async () => {
   await assert.rejects(readTextFileCapped("/tmp/factory-does-not-exist.json"), /ENOENT/);
 });
 
-test("rechaza symlinks", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "factory-temp-link-"));
+test("rechaza symlinks", async () => {  const dir = await mkdtemp(join(tmpdir(), "factory-temp-link-"));
   try {
     const target = join(dir, "target.json");
     const link = join(dir, "link.json");
@@ -81,4 +81,9 @@ test("rechaza symlinks", async () => {
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("un resultado vacío no cuenta como auditoría limpia", () => {
+  assert.throws(() => requireStructuredText({ text: "   \n", bytes: 4 }), /no escribió resultados/);
+  assert.equal(requireStructuredText({ text: "[]", bytes: 2 }), "[]");
 });

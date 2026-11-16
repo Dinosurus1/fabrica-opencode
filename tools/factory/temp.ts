@@ -77,3 +77,12 @@ export async function removeTempDir(dir: string | null | undefined): Promise<voi
   if (!dir) return;
   await rm(dir, { recursive: true, force: true }).catch(() => undefined);
 }
+
+/**
+ * Exige que un resultado estructurado tenga contenido. Un archivo vacío no es
+ * una auditoría limpia: es un escáner que no escribió nada.
+ */
+export function requireStructuredText(read: CappedText): string {
+  if (!read.text.trim()) throw new Error("el escáner no escribió resultados");
+  return read.text;
+}
