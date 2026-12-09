@@ -9,6 +9,7 @@ memoria por agente y memoria conjunta.
 | --- | --- |
 | [Entrada a proyectos](GUIA-entrada-proyectos.md) | `fabrica`: elegir proyecto y agente, chats de los cuatro agentes, skills, Brain y cierre estilo Hermes. |
 | [Uso diario de la cola](GUIA-uso-diario-tres-runtimes.md) | Encolar, reclamar, entregar, revisar, integrar y ver el estado de la cola multi-runtime. |
+| [Servicio de la cola](GUIA-servicio-cola.md) | `factory servicio`: el proceso de larga vida que trabaja las colas, con pausa, prioridad, permisos de integración, recuperación tras reinicio y métricas. |
 | [ADR-002 · Varios runtimes](propuestas/ADR-002-tres-runtimes.md) | Adaptadores, cuota, matriz de roles y política de límites sobre un cerebro compartido. |
 | [ADR-001 · Ruteo híbrido](propuestas/ADR-001-ruteo-hibrido-chatgpt-go.md) | Ruteo de modelos entre suscripciones y proveedores. |
 | [Implementación de los runtimes](IMPLEMENTACION-tres-runtimes.md) | Evidencia: pruebas, concurrencia real y E2E con los tres primeros runtimes. |

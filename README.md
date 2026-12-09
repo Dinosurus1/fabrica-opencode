@@ -817,6 +817,7 @@ worktrees— están en `docs/orchestration.md` §8 y en
 | `docs/factory-charter.md` | Carta de gobierno: misión, pipeline, roles, evidencias, aprobación humana. |
 | `docs/factory-brain/GUIA-entrada-proyectos.md` | Entrada a proyectos (`fabrica`): agentes por cupo, chats, skills, Brain y cierre. |
 | `docs/factory-brain/GUIA-uso-diario-tres-runtimes.md` | Cola multi-runtime: encolar, reclamar, entregar, revisar e integrar. |
+| `docs/factory-brain/GUIA-servicio-cola.md` | Servicio persistente de la cola (`factory servicio`, systemd): pausa, prioridad, permisos de integración, recuperación tras reinicio y métricas. |
 | `docs/factory-brain/propuestas/ADR-002-tres-runtimes.md` | Decisión: varios runtimes sobre un cerebro compartido, cuota y relevo. |
 | `docs/factory-brain/propuestas/ADR-001-ruteo-hibrido-chatgpt-go.md` | Decisión: ruteo de modelos entre suscripciones y proveedores. |
 | `docs/factory-brain/IMPLEMENTACION-*.md` | Evidencia de implementación: pruebas, E2E reales y límites conocidos. |
