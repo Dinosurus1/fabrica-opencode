@@ -1,11 +1,11 @@
 // Pruebas de la API de la fábrica con store y módulos falsos (sin PostgreSQL).
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { createFabricaApi, databaseUrl, tareaPublica } from "./fabrica.mjs";
+import { createFabricaApi, databaseUrl, entornoCola, envServicio, tareaPublica } from "./fabrica.mjs";
 
 const dir = mkdtempSync(join(tmpdir(), "fabrica-api-"));
 const relevos = join(dir, "relevos.jsonl");
@@ -110,6 +110,17 @@ test("databaseUrl: rechaza producción salvo permiso y nunca inventa una", () =>
   assert.ok(databaseUrl({ FACTORY_DATABASE_URL: "postgres://u@h:1/factory_work" }));
 });
 
+test("entorno: sin FACTORY_DATABASE_URL usa la base del servicio de la cola", () => {
+  const conf = join(dir, "xdg");
+  const file = join(conf, "factory", "servicio.env");
+  mkdirSync(join(conf, "factory"), { recursive: true });
+  writeFileSync(file, "# comentario\nFACTORY_DATABASE_URL='postgres://u@h:1/factory_work'\nOTRA=x\n");
+  assert.deepEqual(envServicio(file), { FACTORY_DATABASE_URL: "postgres://u@h:1/factory_work" });
+  assert.equal(entornoCola({ XDG_CONFIG_HOME: conf }).FACTORY_DATABASE_URL, "postgres://u@h:1/factory_work");
+  assert.equal(entornoCola({ XDG_CONFIG_HOME: conf, FACTORY_DATABASE_URL: "postgres://u@h:1/propia" }).FACTORY_DATABASE_URL, "postgres://u@h:1/propia");
+  assert.deepEqual(envServicio(join(conf, "no-existe")), {});
+});
+
 test("tareaPublica: sin rutas de worktree ni ramas", () => {
   const t = tareaPublica(tareas[0]);
   assert.equal(t.corto, "11111111");
@@ -139,8 +150,9 @@ test("validación: tarea, proyecto desconocido, prioridad, horas y acción del B
   assert.equal((await post("/api/fabrica/brain", { id: "../x", accion: "aprobar" })).status, 400);
   assert.equal((await post("/api/fabrica/brain", { id: "p-1", accion: "borrar" })).status, 400);
   assert.equal((await get("/api/fabrica/no-existe")).status, 404);
-  const grande = await fetch(`${base}/api/fabrica/pausa`, { method: "POST", body: "x".repeat(20_000) }).catch(() => ({ status: 413 }));
-  assert.equal(grande.status, 413);
+  const grande = await fetch(`${base}/api/fabrica/pausa`, { method: "POST", body: "x".repeat(20_000) });
+  assert.equal(grande.status, 413, "el 413 llega como respuesta, no como error de red");
+  assert.match((await grande.json()).error, /demasiado grande/);
 });
 
 test("escritura: pausa global y por proyecto, prioridad, permiso de integración y Brain", async () => {
@@ -172,5 +184,47 @@ test("sin base configurada: 503 con instrucciones, no un fallo genérico", async
   const res = await fetch(`http://127.0.0.1:${s.address().port}/api/fabrica/tareas`);
   assert.equal(res.status, 503);
   assert.match((await res.json()).error, /FACTORY_DATABASE_URL/);
+  s.close();
+});
+
+test("SSE: un solo LISTEN para varias pestañas, avisos entregados y LISTEN liberado al irse todos", async () => {
+  let escuchas = 0;
+  let cerradas = 0;
+  let emitir = null;
+  const listen = async (listener) => {
+    escuchas += 1;
+    emitir = listener;
+    await new Promise((r) => setTimeout(r, 50)); // LISTEN lento: las dos pestañas llegan antes
+    return async () => {
+      cerradas += 1;
+    };
+  };
+  const api = createFabricaApi({ repo: dir, env: {}, deps: { store, modules, listen } });
+  const s = createServer((req, res) => void api.handle(req, res, new URL(req.url, "http://x")));
+  await new Promise((r) => s.listen(0, "127.0.0.1", r));
+  const url = `http://127.0.0.1:${s.address().port}/api/fabrica/stream`;
+  const a = new AbortController();
+  const b = new AbortController();
+  const [ra, rb] = await Promise.all([fetch(url, { signal: a.signal }), fetch(url, { signal: b.signal })]);
+  assert.equal(ra.headers.get("content-type"), "text/event-stream; charset=utf-8");
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(escuchas, 1, "dos pestañas comparten un LISTEN");
+  emitir({ table: "factory_rt_tasks", op: "UPDATE", project: P, task: null, status: "claimed" });
+  const lector = ra.body.getReader();
+  let texto = "";
+  const limite = Date.now() + 2_000;
+  while (!texto.includes("event: cola") && Date.now() < limite) {
+    const { value, done } = await lector.read();
+    if (done) break;
+    texto += new TextDecoder().decode(value);
+  }
+  assert.match(texto, /event: cola\ndata: \{"table":"factory_rt_tasks","status":"claimed"/);
+  a.abort();
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(cerradas, 0, "queda una pestaña: el LISTEN sigue");
+  b.abort();
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(cerradas, 1, "sin pestañas se suelta el LISTEN");
+  await api.close();
   s.close();
 });

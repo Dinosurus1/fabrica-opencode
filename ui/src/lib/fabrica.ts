@@ -182,6 +182,9 @@ export function useFabricaStream(): EstadoStream {
  */
 export function useCambiosDeEstado(tareas: Tarea[] | undefined): Set<string> {
   const previos = useRef<Map<string, EstadoTarea> | null>(null);
+  // El temporizador vive aparte del efecto: una lectura sin cambios no lo cancela
+  // (si no, el tinte se quedaría fijo).
+  const timer = useRef<number | null>(null);
   const [cambiadas, setCambiadas] = useState<Set<string>>(() => new Set());
   useEffect(() => {
     if (!tareas) return;
@@ -192,9 +195,18 @@ export function useCambiosDeEstado(tareas: Tarea[] | undefined): Set<string> {
     const nuevas = new Set([...ahora].filter(([id, estado]) => antes.has(id) && antes.get(id) !== estado).map(([id]) => id));
     if (nuevas.size === 0) return;
     setCambiadas(nuevas);
-    const timer = window.setTimeout(() => setCambiadas(new Set()), 700);
-    return () => window.clearTimeout(timer);
+    if (timer.current !== null) window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => {
+      timer.current = null;
+      setCambiadas(new Set());
+    }, 700);
   }, [tareas]);
+  useEffect(
+    () => () => {
+      if (timer.current !== null) window.clearTimeout(timer.current);
+    },
+    [],
+  );
   return cambiadas;
 }
 

@@ -346,7 +346,9 @@ function GrupoProyecto({
   alPrioridad,
   alPermiso,
   alRetirar,
+  ocupado,
 }: {
+  ocupado: boolean;
   primero: boolean;
   cola: ColaProyecto;
   estado: ProyectoCola | undefined;
@@ -381,7 +383,7 @@ function GrupoProyecto({
                 type="button"
                 className="grid size-9 place-items-center text-muted hover:text-ink disabled:opacity-40 max-lg:size-11"
                 onClick={() => alPrioridad(Math.max(0, prioridad - 10))}
-                disabled={prioridad <= 0}
+                disabled={ocupado || prioridad <= 0}
                 aria-label="Subir prioridad (va antes)"
                 title="Va antes"
               >
@@ -394,14 +396,14 @@ function GrupoProyecto({
                 type="button"
                 className="grid size-9 place-items-center text-muted hover:text-ink disabled:opacity-40 max-lg:size-11"
                 onClick={() => alPrioridad(Math.min(1000, prioridad + 10))}
-                disabled={prioridad >= 1000}
+                disabled={ocupado || prioridad >= 1000}
                 aria-label="Bajar prioridad (va después)"
                 title="Va después"
               >
                 <Plus size={13} />
               </button>
             </div>
-            <Button variant="ghost" onClick={() => alPausar(!estado.paused)}>
+            <Button variant="ghost" onClick={() => alPausar(!estado.paused)} disabled={ocupado}>
               {estado.paused ? <Play size={14} /> : <Pause size={14} />}
               {estado.paused ? "Reanudar" : "Pausar"}
             </Button>
@@ -698,6 +700,7 @@ export function FabricaPage() {
               <GrupoProyecto
                 key={cola.proyecto}
                 primero={i === 0}
+                ocupado={accion.isPending}
                 cola={cola}
                 estado={e}
                 nombre={nombre(cola.proyecto)}

@@ -4,22 +4,24 @@
  * proyectos con su siguiente paso y aprobaciones del Brain.
  *
  * Reutiliza el código compilado de la fábrica (`plugins/factory/.cli-build`)
- * en lugar de duplicarlo. Base: FACTORY_DATABASE_URL (la de la cola; se rechaza
- * `opencode_memory` salvo FACTORY_ALLOW_PRODUCTION_DB=1). Nunca devuelve la
+ * en lugar de duplicarlo. Base: FACTORY_DATABASE_URL o, si falta, la del
+ * servicio de la cola (`~/.config/factory/servicio.env`); se rechaza
+ * `opencode_memory` salvo FACTORY_ALLOW_PRODUCTION_DB=1. Nunca devuelve la
  * cadena de conexión. La autenticación y la protección CSRF las pone
  * `index.mjs` antes de llegar aquí.
  */
-import { spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const TERMINALES = new Set(["integrated", "cancelled"]);
 
-function sendJson(res, status, body) {
-  res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+function sendJson(res, status, body, extra = {}) {
+  res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...extra });
   res.end(JSON.stringify(body));
 }
 
@@ -30,8 +32,11 @@ function readJson(req, limit = 16 * 1024) {
     req.on("data", (chunk) => {
       size += chunk.length;
       if (size > limit) {
+        // Se deja de leer y se responde 413 cerrando la conexión (destruir el
+        // socket antes impediría que la respuesta llegue).
+        req.removeAllListeners("data");
+        req.pause();
         reject(Object.assign(new Error("cuerpo demasiado grande"), { status: 413 }));
-        req.destroy();
         return;
       }
       chunks.push(chunk);
@@ -49,6 +54,36 @@ function readJson(req, limit = 16 * 1024) {
 
 function badRequest(message) {
   return Object.assign(new Error(message), { status: 400 });
+}
+
+/**
+ * Variables del archivo de entorno del servicio (formato systemd: CLAVE=valor,
+ * con el valor opcionalmente entre comillas simples o dobles). Solo devuelve
+ * las que la consola necesita.
+ */
+export function envServicio(file) {
+  const out = {};
+  let text = "";
+  try {
+    text = readFileSync(file, "utf8");
+  } catch {
+    return out;
+  }
+  for (const line of text.split(/\r?\n/)) {
+    const m = /^\s*(FACTORY_DATABASE_URL|FACTORY_ALLOW_PRODUCTION_DB)=(.*)$/.exec(line);
+    if (!m) continue;
+    let value = m[2].trim();
+    if (value.length >= 2 && (value[0] === "'" || value[0] === '"') && value.endsWith(value[0])) value = value.slice(1, -1);
+    out[m[1]] = value;
+  }
+  return out;
+}
+
+/** Entorno de la consola completado con el del servicio de la cola (el propio manda). */
+export function entornoCola(env) {
+  if (env.FACTORY_DATABASE_URL) return env;
+  const file = join(env.XDG_CONFIG_HOME || join(env.HOME || homedir(), ".config"), "factory", "servicio.env");
+  return { ...envServicio(file), ...env };
 }
 
 /** Rechaza la base de producción salvo permiso explícito (como la CLI). */
@@ -69,7 +104,8 @@ export function databaseUrl(env) {
 async function loadModules(repo) {
   const build = join(repo, "plugins", "factory", ".cli-build", "tools", "factory");
   const launcher = join(repo, "scripts", "factory");
-  if (existsSync(launcher)) spawnSync(launcher, ["help"], { stdio: "ignore", timeout: 180_000 });
+  // Asíncrono: la primera petición espera a la compilación sin bloquear al resto del servidor.
+  if (existsSync(launcher)) await new Promise((done) => execFile(launcher, ["help"], { timeout: 180_000 }, () => done()));
   const load = (rel) => import(pathToFileURL(join(build, rel)).href);
   const [store, serviceCli, registro, brain, relevo, entrada, dueno] = await Promise.all([
     load("runtimes/store.js"),
@@ -118,14 +154,15 @@ export function createFabricaApi({ repo, env = process.env, deps = null }) {
   let ready = null;
   let pool = null;
   const sse = new Set();
-  let unlisten = null;
+  let escucha = null; // Promise<() => Promise<void>> del LISTEN compartido
+  let rafaga = null;
   let heartbeat = null;
 
   async function context() {
     if (deps) return deps;
     ready ??= (async () => {
       const modules = await loadModules(repo);
-      const url = databaseUrl(env);
+      const url = databaseUrl(entornoCola(env));
       if (!url) return { modules, store: null, metrics: null };
       const require = createRequire(join(repo, "plugins", "factory", "package.json"));
       const pg = require("pg");
@@ -158,29 +195,38 @@ export function createFabricaApi({ repo, env = process.env, deps = null }) {
     return project;
   }
 
-  async function startStream(ctx) {
-    if (unlisten || !ctx.listen) return;
-    let pending = null;
-    unlisten = await ctx.listen((notice) => {
-      // Varias filas en ráfaga → un solo aviso por cliente cada 300 ms.
-      if (pending) return;
-      pending = setTimeout(() => {
-        pending = null;
-        const data = `event: cola\ndata: ${JSON.stringify({ table: notice.table, status: notice.status, project: notice.project })}\n\n`;
-        for (const res of sse) res.write(data);
-      }, 300);
-    });
-    heartbeat = setInterval(() => {
+  /** Un solo LISTEN compartido por todos los clientes SSE (la promesa en vuelo evita duplicarlo). */
+  function startStream(ctx) {
+    if (escucha || !ctx.listen) return escucha;
+    escucha = ctx
+      .listen((notice) => {
+        // Varias filas en ráfaga → un solo aviso por cliente cada 300 ms.
+        if (rafaga) return;
+        rafaga = setTimeout(() => {
+          rafaga = null;
+          const data = `event: cola\ndata: ${JSON.stringify({ table: notice.table, status: notice.status, project: notice.project })}\n\n`;
+          for (const res of sse) res.write(data);
+        }, 300);
+      })
+      .catch((error) => {
+        escucha = null;
+        throw error;
+      });
+    heartbeat ??= setInterval(() => {
       for (const res of sse) res.write(": latido\n\n");
     }, 25_000);
+    return escucha;
   }
 
   async function stopStreamIfIdle() {
-    if (sse.size > 0) return;
+    if (sse.size > 0 || !escucha) return;
+    const actual = escucha;
+    escucha = null;
     if (heartbeat) clearInterval(heartbeat);
     heartbeat = null;
-    const off = unlisten;
-    unlisten = null;
+    if (rafaga) clearTimeout(rafaga);
+    rafaga = null;
+    const off = await actual.catch(() => null);
     await off?.().catch?.(() => undefined);
   }
 
@@ -332,7 +378,8 @@ export function createFabricaApi({ repo, env = process.env, deps = null }) {
           });
           res.write("retry: 5000\n\n");
           sse.add(res);
-          req.on("close", () => {
+          // `res` (no `req`): en Node 16+ `req` emite «close» al terminar de leer la petición.
+          res.on("close", () => {
             sse.delete(res);
             void stopStreamIfIdle();
           });
@@ -347,7 +394,11 @@ export function createFabricaApi({ repo, env = process.env, deps = null }) {
         sendJson(res, 200, await route(ctx, req, url));
       } catch (error) {
         const status = typeof error?.status === "number" ? error.status : 500;
-        if (!res.headersSent) sendJson(res, status, { error: status === 500 ? "internal_error" : error.message });
+        if (!res.headersSent) {
+          sendJson(res, status, { error: status === 500 ? "internal_error" : error.message }, status === 413 ? { connection: "close" } : {});
+        } else {
+          res.end(); // p. ej. el LISTEN del SSE falló: el navegador reintenta solo
+        }
         if (status === 500) console.error("[factory-console] /api/fabrica:", error instanceof Error ? error.message : error);
       }
       return true;
