@@ -12,7 +12,7 @@
 
 import { existsSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { runArgv, runCommand, tail } from "../exec.js";
@@ -103,6 +103,24 @@ export interface ProjectConfig {
   allowSameFamilyAudit?: boolean | null;
   /** Cadenas propias por rol (sustituyen a la matriz por defecto). */
   roles?: Partial<Record<TaskRole, string[]>>;
+}
+
+/**
+ * Secciones críticas por proyecto dentro del proceso: el servicio de la cola
+ * tiene un trabajador por runtime y dos podían reanudar la misma tarea aparcada
+ * a la vez (el segundo la devolvía a `queued` con el claim del primero activo).
+ */
+const projectLocks = new Map<string, Promise<unknown>>();
+async function serialized<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const previous = projectLocks.get(key) ?? Promise.resolve();
+  const run = previous.catch(() => undefined).then(fn);
+  const tailPromise = run.catch(() => undefined);
+  projectLocks.set(key, tailPromise);
+  try {
+    return await run;
+  } finally {
+    if (projectLocks.get(key) === tailPromise) projectLocks.delete(key);
+  }
 }
 
 const RUNTIME_ALIASES: Record<string, Exclude<RuntimeId, "fake">> = {
@@ -231,6 +249,11 @@ export interface OrchestratorDeps {
    * primero en las tareas de arquitectura (planear y repartir) si está habilitado.
    */
   lead?: RuntimeId | null;
+  /**
+   * Dueño de los claims de este proceso (el servicio de la cola). Con valor, cada
+   * claim lleva un intento y un latido; sin él (modo pull, CLI) no caduca nunca.
+   */
+  claimOwner?: string | null;
 }
 
 /** Pone primero los destinos de un runtime (o el runtime con su modelo por defecto). */
@@ -343,6 +366,7 @@ export class Orchestrator {
   private readonly env: NodeJS.ProcessEnv;
   private readonly detectedRuntimes: RuntimeId[] | null;
   private readonly lead: RuntimeId | null;
+  private readonly claimOwner: string | null;
   /** Resultado de compuertas sobre la base de integración, por `sha\0compuerta` (vida del proceso). */
   private readonly baseGateCache = new Map<string, boolean>();
 
@@ -356,6 +380,7 @@ export class Orchestrator {
     this.env = deps.env ?? process.env;
     this.detectedRuntimes = deps.detectedRuntimes ?? null;
     this.lead = deps.lead ?? null;
+    this.claimOwner = deps.claimOwner ?? null;
   }
 
   runtimeSettings(): RuntimeSettings {
@@ -511,6 +536,9 @@ export class Orchestrator {
     for (const task of claimed) {
       if (task.assignedRuntime !== input.runtime) continue;
       if (group && quotaGroup({ runtime: input.runtime, model: task.assignedModel }) !== group) continue;
+      // El servicio solo mueve sus propios intentos: un claim del modo pull es de
+      // una persona trabajando en una terminal y su worktree no se toca.
+      if (this.claimOwner && (await this.store.activeClaim(task.id))?.owner !== this.claimOwner) continue;
       rerouted.push({ taskId: task.id, decision: await this.reroute(task.id, `límite en ${input.runtime}: ${signal.kind}`, {
         excludeCurrent: group !== "deepseek",
       }) });
@@ -685,9 +713,16 @@ export class Orchestrator {
 
   /** Reanuda tareas aparcadas cuyo `resume_at` pasó, re-evaluando runtimes. */
   async resumeDue(): Promise<Array<{ taskId: string; decision: Decision }>> {
+    return serialized(`resume:${this.projectPath}`, () => this.resumeDueNow());
+  }
+
+  private async resumeDueNow(): Promise<Array<{ taskId: string; decision: Decision }>> {
     const now = this.now().getTime();
     const out: Array<{ taskId: string; decision: Decision }> = [];
-    for (const task of await this.store.listTasks(this.projectPath, ["parked_until_reset"])) {
+    for (const listed of await this.store.listTasks(this.projectPath, ["parked_until_reset"])) {
+      // Otro proceso pudo reanudarla y reclamarla después del listado.
+      const task = await this.store.getTask(listed.id);
+      if (task?.status !== "parked_until_reset") continue;
       if (task.resumeAt && task.resumeAt.getTime() <= now) {
         const decision = await this.route(task.id);
         await this.store.addEvent({ taskId: task.id, runtime: null, kind: "resume_evaluated", detail: { action: decision.action } });
@@ -778,6 +813,7 @@ export class Orchestrator {
       worktree,
       files: task.role === "review" ? [] : task.filesAllowed,
       fromStatuses: ["queued"],
+      owner: this.claimOwner,
     });
     if (!result.ok) {
       await this.store.addEvent({ taskId, runtime, kind: "claim_rejected", detail: { reason: result.reason } });
@@ -843,7 +879,13 @@ export class Orchestrator {
     if (!path || resolve(path) === resolve(target) || resolve(path) === this.projectPath) return;
     const active = (await this.store.activeClaims(this.projectPath)).some((claim) => resolve(claim.worktree) === resolve(path!));
     if (active) throw new Error(`La rama ${task.branch} está montada en ${path}, que tiene un claim activo.`);
-    let rescued: { committed: boolean; sha: string | null; outside: string[]; patch: string | null } = { committed: false, sha: null, outside: [], patch: null };
+    let rescued: { committed: boolean; sha: string | null; outside: string[]; patch: string | null; copy: string | null } = {
+      committed: false,
+      sha: null,
+      outside: [],
+      patch: null,
+      copy: null,
+    };
     if (existsSync(path)) rescued = await this.scopedCommit(task, path, `wip(factory): rescate del intento anterior [${shortId(task.id)}]`);
     await this.removeWorktreeIfPresent(path);
     await runArgv(["git", "worktree", "prune"], this.projectPath, 60_000, { stdin: "ignore" });
@@ -925,7 +967,7 @@ export class Orchestrator {
       taskId: task.id,
       runtime: claim.runtime,
       kind: "checkpoint",
-      detail: { sha: result.sha, auto: Boolean(options.auto), outside: result.outside, rescue_patch: result.patch },
+      detail: { sha: result.sha, auto: Boolean(options.auto), outside: result.outside, rescue_patch: result.patch, rescue_copy: result.copy },
     });
     return { committed: true, sha: result.sha };
   }
@@ -936,7 +978,11 @@ export class Orchestrator {
    * symlink a node_modules acabó versionado con `git add -A` (18-11). Si lo de
    * fuera son cambios a archivos versionados, se guardan en un parche de rescate.
    */
-  private async scopedCommit(task: RtTask, worktree: string, message: string): Promise<{ committed: boolean; sha: string | null; outside: string[]; patch: string | null }> {
+  private async scopedCommit(
+    task: RtTask,
+    worktree: string,
+    message: string,
+  ): Promise<{ committed: boolean; sha: string | null; outside: string[]; patch: string | null; copy: string | null }> {
     const pending = (await git(worktree, ["status", "--porcelain", "--untracked-files=all"]))
       .split(/\r?\n/)
       .filter((line) => line.length > 3)
@@ -944,20 +990,32 @@ export class Orchestrator {
     const outside = this.outsideAllowed(task, pending);
     const inside = pending.filter((file) => !outside.includes(file));
     let patch: string | null = null;
+    let copy: string | null = null;
     if (outside.length > 0) {
+      const stamp = `${shortId(task.id)}-${this.now().toISOString().replace(/[:.]/g, "-")}`;
       const diff = await runArgv(["git", "diff", "--binary", "HEAD", "--", ...outside], worktree, 60_000, { stdin: "ignore" });
       if (diff.exitCode === 0 && diff.stdout.trim()) {
-        patch = join(this.worktreeRoot(), "_rescate", `${shortId(task.id)}-${this.now().toISOString().replace(/[:.]/g, "-")}.patch`);
+        patch = join(this.worktreeRoot(), "_rescate", `${stamp}.patch`);
         await mkdir(dirname(patch), { recursive: true });
         await writeFile(patch, diff.stdout);
       }
+      // El parche no incluye archivos nuevos y la captura puede recortarse: se
+      // guarda además una copia completa de lo de fuera antes de retirar el worktree.
+      const dir = join(this.worktreeRoot(), "_rescate", stamp);
+      for (const file of outside) {
+        const source = join(worktree, file);
+        if (!existsSync(source)) continue;
+        await mkdir(dirname(join(dir, file)), { recursive: true });
+        await cp(source, join(dir, file), { recursive: true, verbatimSymlinks: true, errorOnExist: false });
+      }
+      if (existsSync(dir)) copy = dir;
     }
-    if (inside.length === 0) return { committed: false, sha: null, outside, patch };
+    if (inside.length === 0) return { committed: false, sha: null, outside, patch, copy };
     await git(worktree, ["add", "-A", "--", ...inside]);
     const staged = lines(await git(worktree, ["diff", "--cached", "--name-only"]));
-    if (staged.length === 0) return { committed: false, sha: null, outside, patch };
+    if (staged.length === 0) return { committed: false, sha: null, outside, patch, copy };
     await git(worktree, ["commit", "--no-verify", "-m", message]);
-    return { committed: true, sha: (await git(worktree, ["rev-parse", "HEAD"])).trim(), outside, patch };
+    return { committed: true, sha: (await git(worktree, ["rev-parse", "HEAD"])).trim(), outside, patch, copy };
   }
 
   async readHandoff(task: RtTask, worktree: string): Promise<string | null> {
@@ -1141,6 +1199,51 @@ export class Orchestrator {
   }
 
   /**
+   * Un intento del servicio que dejó de latir (proceso caído, reinicio o
+   * apagado): lo hecho se guarda en la rama (lo que esté fuera de alcance va a
+   * un parche de rescate, como en cualquier auto-checkpoint), se liberan claim y
+   * worktree y la tarea vuelve a la cola sin contar intento: no fue culpa suya.
+   */
+  async recoverStaleClaim(
+    taskId: string,
+    reason: string,
+    expected: { attemptId: string | null } | null = null,
+  ): Promise<{ recovered: boolean; sha: string | null }> {
+    const task = await this.store.getTask(taskId);
+    const claim = await this.store.activeClaim(taskId);
+    if (!task || !claim) return { recovered: false, sha: null };
+    // Entre el escaneo y el rescate pudo entrar otro intento (p. ej., una persona en
+    // modo pull): solo se recupera el intento que se vio caducado.
+    if (expected && claim.attemptId !== expected.attemptId) return { recovered: false, sha: null };
+    let sha: string | null = null;
+    if (existsSync(claim.worktree) && task.role !== "review") {
+      try {
+        sha = (await this.checkpoint(taskId, `rescate: ${reason}`, { auto: true })).sha;
+      } catch (error) {
+        // Sin checkpoint no se quita el worktree: el trabajo se queda donde está.
+        await this.store.addEvent({ taskId, runtime: claim.runtime, kind: "stale_claim_kept", detail: { reason, error: error instanceof Error ? error.message : String(error) } });
+        return { recovered: false, sha: null };
+      }
+    }
+    // Primero el estado (claim liberado y tarea en cola), después Git: si retirar el
+    // worktree falla, el siguiente claim lo rescata al montar la rama.
+    await this.store.releaseClaim(taskId, `stale: ${reason}`);
+    if (task.status === "claimed") await this.store.updateTask(taskId, { status: "queued" });
+    try {
+      await this.removeWorktreeIfPresent(claim.worktree);
+    } catch (error) {
+      await this.store.addEvent({ taskId, runtime: claim.runtime, kind: "stale_worktree_left", detail: { worktree: claim.worktree, error: error instanceof Error ? error.message : String(error) } });
+    }
+    await this.store.addEvent({
+      taskId,
+      runtime: claim.runtime,
+      kind: "stale_claim_recovered",
+      detail: { reason, owner: claim.owner, attempt: claim.attemptId, heartbeat_at: claim.heartbeatAt?.toISOString() ?? null, sha },
+    });
+    return { recovered: true, sha };
+  }
+
+  /**
    * Rerutea una tarea reclamada: checkpoint automático, libera claim y
    * worktree (la rama queda) y vuelve a decidir excluyendo el runtime actual.
    */
@@ -1208,6 +1311,9 @@ export class Orchestrator {
     let skipped: string[] = [];
     for (const own of await this.store.listTasks(this.projectPath, ["claimed"])) {
       const claim = await this.store.activeClaim(own.id);
+      // Con dueño (servicio), solo lo suyo: un claim del modo pull es de una sesión
+      // abierta por una persona, y uno de otro proceso se recupera por latido.
+      if (this.claimOwner && claim?.owner !== this.claimOwner) continue;
       if (claim?.runtime === runtime && existsSync(claim.worktree) && !options.filter?.(own)) {
         if (await this.deepseekBlocked(own)) {
           await this.reroute(own.id, "DeepSeek ya no disponible por horario o presupuesto", { excludeCurrent: false, countAttempt: false });
@@ -1303,7 +1409,18 @@ export class Orchestrator {
     if (task.role === "review") {
       const text = extractAgentText(result.output);
       const verdict = parseVerdict(text);
-      if (!verdict) return { status: "review_without_verdict", taskId: task.id };
+      if (!verdict) {
+        // Sin veredicto es un intento fallido: relanzarla sin tope era un bucle que gastaba cupo.
+        await this.store.addEvent({ taskId: task.id, runtime, kind: "headless_failed", detail: { output: tail(result.output, 2_000), reason: "revisión sin VEREDICTO" } });
+        const attempts = task.attempts + 1;
+        const blocked = attempts >= (options.maxAttempts ?? Number.POSITIVE_INFINITY);
+        await this.store.updateTask(task.id, { attempts, ...(blocked ? { status: "blocked", parkedReason: `${attempts} revisiones sin veredicto` } : {}) });
+        if (blocked) {
+          const current = await this.store.activeClaim(task.id);
+          if (current) await this.releaseWorktree(task, current, "bloqueada por reintentos");
+        }
+        return { status: blocked ? "blocked" : "review_without_verdict", taskId: task.id, attempts };
+      }
       // Texto completo (los hallazgos van al principio): recortar el final dejaba al
       // autor solo con la tabla de pruebas y sin los hallazgos (17-11).
       const reviewed = await this.review(task.id, verdict, text.length > 12_000 ? `${text.slice(0, 12_000)}\n…(recortado)` : text);
@@ -1382,7 +1499,7 @@ export class Orchestrator {
 
   async integrate(
     taskIdOrPrefix: string,
-    options: { approve?: boolean; acceptSameFamily?: boolean } = {},
+    options: { approve?: boolean; acceptSameFamily?: boolean; beforePublish?: (taskId: string) => Promise<boolean> } = {},
   ): Promise<Record<string, unknown>> {
     const taskId = await this.store.resolveTaskId(this.projectPath, taskIdOrPrefix);
     const task = (await this.store.getTask(taskId))!;
@@ -1404,15 +1521,22 @@ export class Orchestrator {
     if (known) {
       return { status: "base_red", base, gates: known, message: "Base de integración en rojo ya diagnosticada; se reintenta cuando cambie la base o la entrega." };
     }
+    if (options.approve) {
+      // Mide aprobación → inicio de integración (objetivo del servicio: p90 < 30 s).
+      await this.store.addEvent({ taskId, runtime: null, kind: "integration_started", detail: { base, sha: approval.sha } });
+    }
 
     // Candidato único: integración actual + commit revisado, en un worktree desechable.
     // Las compuertas prueban ese commit y es ese mismo commit el que se publica
     // (fast-forward): antes se volvía a mergear y, si la base avanzaba, se
     // publicaba un árbol distinto del probado.
     const gates: Array<{ name: string; ok: boolean; output: string }> = [];
+    const gatesStarted = Date.now();
     const baseRed: string[] = [];
     let candidate: string | null = null;
-    const gateDir = join(this.worktreeRoot(), `_gates-${shortId(task.id)}`);
+    // Un worktree por intento: un `factory integrate` manual a la vez que el servicio
+    // ya no retira el checkout donde el otro corre sus compuertas.
+    const gateDir = join(this.worktreeRoot(), `_gates-${shortId(task.id)}-${randomUUID().slice(0, 8)}`);
     await this.removeGateWorktree(gateDir);
     await mkdir(dirname(gateDir), { recursive: true });
     await git(this.projectPath, ["worktree", "add", "--detach", gateDir, base]);
@@ -1467,7 +1591,7 @@ export class Orchestrator {
       taskId,
       runtime: null,
       kind: "gates",
-      detail: { gates, ok: failed.length === 0, base, sha: approval.sha, candidate, base_red: baseRed },
+      detail: { gates, ok: failed.length === 0, base, sha: approval.sha, candidate, base_red: baseRed, duration_ms: Date.now() - gatesStarted },
     });
     if (failed.length > 0) {
       const taskCaused = failed.filter((gate) => !baseRed.includes(gate.name));
@@ -1513,6 +1637,20 @@ export class Orchestrator {
     }
     const dirty = lines(await git(mergeDir, ["status", "--porcelain", "--untracked-files=no"]));
     if (dirty.length > 0) throw new Error(`El checkout de integración (${mergeDir}) tiene cambios sin commitear.`);
+    // Mientras corrían las compuertas alguien pudo cancelar, reencolar o volver a
+    // entregar la tarea: se revalida justo antes de publicar.
+    const fresh = await this.store.getTask(taskId);
+    const still = fresh?.status === "ready_for_review" ? await this.currentApproval(fresh) : null;
+    if (!still?.ok || still.sha !== approval.sha) {
+      await this.store.addEvent({ taskId, runtime: null, kind: "integration_aborted", detail: { reason: "la tarea cambió durante las compuertas", status: fresh?.status ?? null } });
+      return { status: "changed_during_gates", message: "La tarea cambió durante las compuertas; no se publica." };
+    }
+    // El permiso del servicio se descuenta aquí, de forma atómica: si se revocó o
+    // se agotó durante las compuertas, no se publica.
+    if (options.beforePublish && !(await options.beforePublish(taskId))) {
+      return { status: "sin_permiso", message: "El permiso de integración se agotó o se revocó durante las compuertas." };
+    }
+    const claimBefore = await this.store.activeClaim(taskId);
     const published = await runArgv(["git", "merge", "--ff-only", candidate!], mergeDir, 120_000, { stdin: "ignore" });
     if (published.exitCode !== 0) {
       // La integración avanzó mientras corrían las compuertas: la evidencia caducó.
@@ -1521,7 +1659,8 @@ export class Orchestrator {
     }
     const sha = candidate!;
     const claim = await this.store.activeClaim(taskId);
-    if (claim) await this.releaseWorktree(task, claim, "integrada");
+    // Solo el claim que había al publicar: uno posterior es de otro intento.
+    if (claim && claim.id === claimBefore?.id) await this.releaseWorktree(task, claim, "integrada");
     await this.store.updateTask(taskId, { status: "integrated", parkedReason: null });
     await this.store.addEvent({ taskId, runtime: null, kind: "integrated", detail: { sha, into: this.config.integrationBranch, reviewed: approval.sha, base } });
     return { status: "integrated", sha, into: this.config.integrationBranch, gates };
@@ -1532,12 +1671,25 @@ export class Orchestrator {
    * segundos). Las que esperan revisión se saltan sin error; una base roja ya
    * diagnosticada no vuelve a correr compuertas.
    */
-  async integrateReady(options: { approve?: boolean; acceptSameFamily?: boolean } = {}): Promise<Array<Record<string, unknown>>> {
+  async integrateReady(
+    options: {
+      approve?: boolean;
+      acceptSameFamily?: boolean;
+      /** ¿Sigue vigente el permiso de integración? Se consulta antes de cada intento; `false` corta la ronda. */
+      permit?: () => Promise<boolean>;
+      /** Justo antes de publicar, tras compuertas en verde: `false` no publica (el servicio descuenta ahí el permiso). */
+      beforePublish?: (taskId: string) => Promise<boolean>;
+    } = {},
+  ): Promise<Array<Record<string, unknown>>> {
     const out: Array<Record<string, unknown>> = [];
     for (const task of await this.store.listTasks(this.projectPath, ["ready_for_review"])) {
       if (task.role === "review") continue;
       const approval = await this.currentApproval(task);
       if (!approval.ok) continue;
+      if (options.permit && !(await options.permit())) {
+        out.push({ task: shortId(task.id), title: task.title, status: "sin_permiso" });
+        break;
+      }
       try {
         const result = await this.integrate(task.id, options);
         out.push({ task: shortId(task.id), title: task.title, status: result.status, ...(result.sha ? { sha: result.sha } : {}) });

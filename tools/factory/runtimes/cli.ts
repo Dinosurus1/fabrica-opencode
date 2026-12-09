@@ -16,17 +16,29 @@ import { createRequire } from "node:module";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { diagnosticoEntrada, HELP_ENTRADA, mainEntrada } from "../entrada/cli.js";
-import { redact, runArgv } from "../exec.js";
+import { killAllChildren, redact, runArgv } from "../exec.js";
 import { slugify } from "../paths.js";
 import { modelFamily } from "../routing.js";
 import { createAdapters, detectInstalledRuntimes, type RuntimeAdapter } from "./adapters.js";
 import { leerConfigAgentes, RUNTIME_DE_AGENTE } from "../entrada/agentes.js";
+import { nombreDueno } from "../entrada/dueno.js";
 import { leerUsoAgy } from "./antigravity.js";
 import { dispatchOnce, guardsFromEnv } from "./dispatch.js";
 import { shortId } from "./handoff.js";
 import { loadProjectConfig, Orchestrator, resolveRuntimeSettings, type RuntimeSettings } from "./orchestrator.js";
 import { parseResumeArg, QUOTA_DISCLAIMER } from "./quota.js";
-import { createPgRtStore, type PgPoolLike } from "./store.js";
+import { ownerId, QueueService } from "./service.js";
+import {
+  formatServiceReport,
+  installService,
+  lockRuntimePg,
+  queueMetrics,
+  runtimeEnv,
+  runtimeGuards,
+  serviceReport,
+  subscribePg,
+} from "./service-cli.js";
+import { createPgRtStore, type PgPoolLike, type RtStore } from "./store.js";
 import { RUNTIME_IDS, TASK_ROLES, type Difficulty, type RtTaskStatus, type RuntimeId, type TaskRole } from "./types.js";
 
 
@@ -76,6 +88,16 @@ Orquestador:
   run --runtime <id> [--no-done] [--timeout-minutes <n>]
                                       modo headless (opt-in FACTORY_HEADLESS_<RUNTIME>=1);
                                       --no-done deja checkpoint sin cerrar (traspaso)
+
+Servicio de la cola (systemd de usuario factory-cola.service; sustituye al piloto):
+  servicio estado [--dias <n>] [--json]   vivo/detenido, pausa, proyectos y métricas
+  servicio pausar [--project <ruta>] [--motivo <t>]   sin --project pausa toda la cola
+  servicio reanudar [--project <ruta>]
+  servicio prioridad <n> --project <ruta>             menor va antes (100 por defecto)
+  servicio integrar on --project <ruta> [--horas <n>|--sin-caducidad] [--max <n>] [--alcance <t>]
+  servicio integrar off --project <ruta>              sin permiso no integra nada
+  servicio instalar [--arrancar]       escribe la unidad (y ~/.config/factory/servicio.env)
+  servicio run                         el proceso del servicio (lo lanza systemd)
 
 Runtimes, auditor y cuota (estimación local, no saldo oficial):
   runtime enabled                     runtimes habilitados para el proyecto (uno por línea)
@@ -353,6 +375,192 @@ async function freeModels(pool: PgPoolLike): Promise<string[]> {
   }
 }
 
+interface ServicioContext {
+  pool: import("pg").Pool;
+  db: PgPoolLike;
+  url: string;
+  json: boolean;
+}
+
+/** `factory servicio …`: el servicio de la cola y sus ajustes en PostgreSQL. */
+async function servicioCommand(parsed: Parsed, action: string, rest: string[], ctx: ServicioContext): Promise<number> {
+  const store = createPgRtStore(ctx.db);
+  const target = async () => projectPath(parsed);
+  switch (action) {
+    case "run":
+      return runServicio(store, ctx);
+    case "estado": {
+      const days = Number(flag(parsed, "dias") ?? "7");
+      if (!Number.isInteger(days) || days <= 0 || days > 3650) throw new Error("--dias debe ser un entero entre 1 y 3650.");
+      const project = flag(parsed, "project") ? await target() : null;
+      const report = await serviceReport(store);
+      const metrics = await queueMetrics(ctx.db, days, project);
+      print(ctx.json ? { ...report, metrics } : formatServiceReport(report, metrics), ctx.json);
+      return 0;
+    }
+    case "pausar":
+    case "reanudar": {
+      const paused = action === "pausar";
+      const reason = paused ? (flag(parsed, "motivo") ?? null) : null;
+      if (flag(parsed, "project")) {
+        const project = await target();
+        await store.updateQueueProject(project, { paused, pausedReason: reason });
+        print(paused ? `En pausa: ${project}. Lo que esté en curso termina; no se toma nada nuevo.` : `Reanudado: ${project}.`, ctx.json);
+      } else {
+        await store.setQueuePaused(paused, reason);
+        print(paused ? "Cola en pausa. Lo que esté en curso termina; no se toma nada nuevo." : "Cola reanudada.", ctx.json);
+      }
+      return 0;
+    }
+    case "prioridad": {
+      const priority = Number(rest[0]);
+      if (!Number.isInteger(priority) || priority < 0 || priority > 1000) throw new Error("Uso: factory servicio prioridad <0-1000> --project <ruta> (menor va antes).");
+      const project = await target();
+      await store.updateQueueProject(project, { priority });
+      print(`Prioridad ${priority}: ${project}.`, ctx.json);
+      return 0;
+    }
+    case "integrar": {
+      const mode = rest[0];
+      if (mode !== "on" && mode !== "off") throw new Error("Uso: factory servicio integrar on|off --project <ruta> [--horas <n>|--sin-caducidad] [--max <n>] [--alcance <t>]");
+      const project = await target();
+      if (mode === "off") {
+        await store.updateQueueProject(project, { integrate: { enabled: false } });
+        print(`Sin permiso de integración: ${project}.`, ctx.json);
+        return 0;
+      }
+      const hours = parsed.flags.has("sin-caducidad") ? null : Number(flag(parsed, "horas") ?? "24");
+      if (hours !== null && (!Number.isFinite(hours) || hours <= 0)) throw new Error("--horas debe ser un número > 0.");
+      const max = flag(parsed, "max") ? Number(flag(parsed, "max")) : null;
+      if (max !== null && (!Number.isInteger(max) || max <= 0)) throw new Error("--max debe ser un entero > 0.");
+      const until = hours === null ? null : new Date(Date.now() + hours * 3_600_000);
+      const state = await store.updateQueueProject(project, {
+        integrate: {
+          enabled: true,
+          until,
+          max,
+          scope: flag(parsed, "alcance") ?? null,
+          grantedBy: nombreDueno() ?? "dueño",
+          grantedAt: new Date(),
+          resetCount: true,
+        },
+      });
+      print(
+        ctx.json
+          ? state
+          : `Permiso de integración en ${project}: ${until ? `hasta ${until.toLocaleString("es-CO", { hour12: false })}` : "sin caducidad"}${max ? `, máximo ${max}` : ""}. Solo entra lo aprobado por revisión independiente y con compuertas en verde.`,
+        ctx.json,
+      );
+      return 0;
+    }
+    case "instalar": {
+      const launcher = join(factoryRoot(), "scripts", "factory");
+      for (const line of await installService({ launcher, env: process.env, start: parsed.flags.has("arrancar") })) console.log(line);
+      return 0;
+    }
+    default:
+      throw new Error(`Subcomando desconocido: servicio ${action}. Usa factory help.`);
+  }
+}
+
+/** Proceso de larga vida del servicio (lo lanza systemd). */
+async function runServicio(store: RtStore, ctx: ServicioContext): Promise<number> {
+  // Un solo servicio por base: el lock vive lo que vive el proceso.
+  const singleton = await ctx.pool.connect();
+  let locked = false;
+  try {
+    const { rows } = await singleton.query<{ locked: boolean }>("SELECT pg_try_advisory_lock(hashtext('factory_servicio')) AS locked");
+    locked = rows[0]?.locked === true;
+    if (!locked) throw new Error("Ya hay un servicio de la cola activo contra esta base (factory servicio estado).");
+    return await runServicioLocked(store, ctx);
+  } finally {
+    // Si el desbloqueo falla, el cliente se descarta (release con error) para no
+    // devolver al pool una conexión que aún tiene el lock.
+    let unlockError: Error | undefined;
+    if (locked) {
+      await singleton.query("SELECT pg_advisory_unlock(hashtext('factory_servicio'))").catch((error: Error) => {
+        unlockError = error;
+      });
+    }
+    (singleton.release as (error?: Error) => void)(unlockError);
+  }
+}
+
+async function runServicioLocked(store: RtStore, ctx: ServicioContext): Promise<number> {
+  const owner = ownerId();
+  const { detectedRuntimes, lead } = runtimesDeLaEntrada();
+  const adapters: Partial<Record<RuntimeId, RuntimeAdapter>> = {};
+  const runtimes: RuntimeId[] = [];
+  for (const runtime of detectedRuntimes) {
+    if (runtime === "fake") continue;
+    const adapter = createAdapters({ env: runtimeEnv(runtime) })[runtime];
+    adapters[runtime] = adapter;
+    if (adapter.capabilities().headlessEnabled) runtimes.push(runtime);
+  }
+  if (runtimes.length === 0) {
+    throw new Error("Ningún runtime instalado con headless habilitado (claude, codex, opencode o agy con FACTORY_HEADLESS_ANTIGRAVITY=1).");
+  }
+  const log = (entry: Record<string, unknown>) => console.log(JSON.stringify(entry));
+  const cache = new Map<string, { at: number; orchestrator: Orchestrator }>();
+  const require = createRequire(import.meta.url);
+  const pg = require("pg") as typeof import("pg");
+  const service = new QueueService({
+    store,
+    runtimes,
+    owner,
+    log,
+    async orchestratorFor(path) {
+      const hit = cache.get(path);
+      // El contrato del proyecto puede cambiar: se relee cada pocos minutos.
+      if (hit && Date.now() - hit.at < 5 * 60_000) return hit.orchestrator;
+      if (!existsSync(path)) throw new Error(`No existe el proyecto ${path}.`);
+      const orchestrator = new Orchestrator({
+        store,
+        projectPath: path,
+        config: await loadProjectConfig(path, contractsDir()),
+        freeModels: () => freeModels(ctx.db),
+        adapters,
+        detectedRuntimes,
+        lead,
+        claimOwner: owner,
+      });
+      cache.set(path, { at: Date.now(), orchestrator });
+      return orchestrator;
+    },
+    guardsFor: (runtime) => runtimeGuards(runtime),
+    subscribe: (listener) =>
+      subscribePg(() => new pg.Client({ connectionString: ctx.url, application_name: "factory-servicio-listen" }), listener, log),
+    lockRuntime: (runtime) => lockRuntimePg(ctx.pool, runtime),
+    async beforeDispatch(runtime, orchestrators) {
+      if (runtime !== "antigravity" || !orchestrators[0]) return;
+      const cuota = await leerUsoAgy();
+      if (cuota.length > 0) await orchestrators[0].syncAntigravityQuota(cuota);
+    },
+    notify:
+      process.env.FACTORY_SERVICE_NOTIFY === "0"
+        ? undefined
+        : async (title, body) => {
+            await runArgv(["notify-send", "-a", "Fábrica", title, body], process.env.HOME ?? "/", 10_000);
+          },
+  });
+  await service.start();
+  await new Promise<void>((done) => {
+    const onSignal = (signal: NodeJS.Signals) => {
+      if (service.busy()) {
+        // Una ejecución de decenas de minutos no puede retener la parada: el
+        // proceso sale ya y, al volver, el servicio recupera lo que quedó a medias
+        // (checkpoint en la rama y de vuelta a la cola, sin contar intento).
+        log({ at: new Date().toISOString(), event: "exit_busy", signal, owner, killed: killAllChildren("SIGKILL") });
+        process.exit(0);
+      }
+      void service.stop().then(done, done);
+    };
+    process.once("SIGTERM", onSignal);
+    process.once("SIGINT", onSignal);
+  });
+  return 0;
+}
+
 export async function main(argv: string[]): Promise<number> {
   const parsed = parseArgs(argv);
   const [command, sub, ...rest] = parsed.positional;
@@ -392,13 +600,17 @@ export async function main(argv: string[]): Promise<number> {
   const url = assertSafeDatabaseUrl(process.env.FACTORY_DATABASE_URL, process.env);
   const require = createRequire(import.meta.url);
   const pg = require("pg") as typeof import("pg");
-  const pool = new pg.Pool({ connectionString: url, max: 3, application_name: "factory-cli" });
+  const servicio = command === "servicio" && sub === "run";
+  const pool = new pg.Pool({ connectionString: url, max: servicio ? 12 : 3, application_name: servicio ? "factory-servicio" : "factory-cli" });
   pool.on("error", (error) => console.error("[factory] pool:", redact(error.message)));
   const db = pool as unknown as PgPoolLike;
   try {
     if (command === "db" && sub === "migrate") {
       print({ applied: await migrate(db) }, true);
       return 0;
+    }
+    if (command === "servicio") {
+      return await servicioCommand(parsed, sub ?? "estado", rest, { pool, db, url, json });
     }
     if (command === "dispatch") {
       const runtime = runtimeArg(flag(parsed, "runtime"));

@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# OBSOLETO: lo sustituye el servicio persistente de la cola (`factory servicio`, unidad
+# systemd factory-cola.service; guía en docs/factory-brain/GUIA-servicio-cola.md), que atiende
+# todos los proyectos, guarda pausa/prioridad/permisos en PostgreSQL y recupera el trabajo tras
+# un reinicio. Se conserva para quien aún no haya migrado; no recibe mejoras nuevas.
+#
 # Piloto automático de la fábrica para un proyecto: mantiene vivos los despachadores de los
 # runtimes habilitados (Codex, Claude Code y/o OpenCode; cada uno sale cuando no tiene trabajo
 # y aquí se relanza) e integra con --approve las entregas con revisión vigente (las compuertas

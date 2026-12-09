@@ -238,6 +238,7 @@ function spawnPlan(
       return;
     }
 
+    liveChildren.add(child);
     let stdout = "";
     let stderr = "";
     let stdoutBytes = 0;
@@ -313,6 +314,7 @@ function spawnPlan(
     const finish = async (exitCode: number | null, signal: string | null, error: string | null) => {
       if (settled) return;
       settled = true;
+      liveChildren.delete(child);
       clearTimeout(timer);
       options.signal?.removeEventListener("abort", onAbort);
       await closeStream();
@@ -366,6 +368,28 @@ export function runCommand(
  * Ejecuta un ejecutable con argumentos literales, sin shell. Los espacios,
  * comillas y metacaracteres de cada argumento no se reinterpretan.
  */
+/**
+ * Grupos de procesos hijos vivos. Se lanzan desacoplados (para poder matar el
+ * árbol entero en un timeout), así que no mueren con el padre: el servicio de la
+ * cola los mata al salir para que nadie siga escribiendo en un worktree que otro
+ * proceso va a recuperar.
+ */
+const liveChildren = new Set<ReturnType<typeof spawn>>();
+
+export function killAllChildren(signal: NodeJS.Signals = "SIGKILL"): number {
+  let killed = 0;
+  for (const child of liveChildren) {
+    try {
+      if (child.pid && process.platform !== "win32") process.kill(-child.pid, signal);
+      else child.kill(signal);
+      killed++;
+    } catch {
+      // Ya terminó.
+    }
+  }
+  return killed;
+}
+
 export function runArgv(
   argv: readonly string[],
   cwd: string,
