@@ -105,7 +105,7 @@ CREATE TABLE IF NOT EXISTS plan_reviews (
   tokens_cache_write  bigint NOT NULL DEFAULT 0,
   cost_usd            numeric(14, 6) NOT NULL DEFAULT 0,
   cost_source         text NOT NULL DEFAULT 'unknown'
-    CHECK (cost_source IN ('provider', 'catalog', 'unknown')),
+    CHECK (cost_source IN ('provider', 'catalog', 'subscription', 'free', 'local', 'unknown')),
   cost_basis          text,
   created_at          timestamptz NOT NULL DEFAULT now(),
   UNIQUE (plan_id, round)
@@ -147,7 +147,7 @@ CREATE TABLE IF NOT EXISTS subtask_runs (
   tokens_cache_write  bigint NOT NULL DEFAULT 0,
   cost_usd            numeric(14, 6) NOT NULL DEFAULT 0,
   cost_source         text NOT NULL DEFAULT 'unknown'
-    CHECK (cost_source IN ('provider', 'catalog', 'unknown')),
+    CHECK (cost_source IN ('provider', 'catalog', 'subscription', 'free', 'local', 'unknown')),
   cost_basis          text,
   started_at          timestamptz NOT NULL DEFAULT now(),
   finished_at         timestamptz
@@ -174,7 +174,7 @@ CREATE TABLE IF NOT EXISTS phase_closures (
   tokens_cache_write  bigint NOT NULL DEFAULT 0,
   cost_usd            numeric(14, 6) NOT NULL DEFAULT 0,
   cost_source         text NOT NULL DEFAULT 'unknown'
-    CHECK (cost_source IN ('provider', 'catalog', 'unknown')),
+    CHECK (cost_source IN ('provider', 'catalog', 'subscription', 'free', 'local', 'unknown')),
   created_at          timestamptz NOT NULL DEFAULT now(),
   UNIQUE (plan_id, phase)
 );

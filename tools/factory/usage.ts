@@ -17,6 +17,7 @@ import type { ReviewUsage, TokenUsage } from "./db.js";
 export interface SessionUsageSnapshot {
   sessionId: string;
   model: string;
+  variant: string | null;
   tokens: TokenUsage;
   costUsd: number;
 }
@@ -27,6 +28,7 @@ export interface ModelPrice {
   cacheRead: number;
   cacheWrite: number;
   basis: string;
+  pricingKind: "metered" | "free" | "subscription" | "local" | "unknown";
 }
 
 export interface UsageDeps {
@@ -85,6 +87,33 @@ export function captureUsage(
       costUsd: snapshot.costUsd,
       costSource: "provider",
       costBasis: "cost reportado por el proveedor",
+    };
+  }
+  if (price?.pricingKind === "subscription") {
+    return {
+      sessionId: snapshot.sessionId,
+      tokens: snapshot.tokens,
+      costUsd: 0,
+      costSource: "subscription",
+      costBasis: "suscripción sin precio; cuota estimada, no oficial",
+    };
+  }
+  if (price?.pricingKind === "free") {
+    return {
+      sessionId: snapshot.sessionId,
+      tokens: snapshot.tokens,
+      costUsd: 0,
+      costSource: "free",
+      costBasis: "modelo gratuito del catálogo",
+    };
+  }
+  if (price?.pricingKind === "local") {
+    return {
+      sessionId: snapshot.sessionId,
+      tokens: snapshot.tokens,
+      costUsd: 0,
+      costSource: "local",
+      costBasis: "modelo local; sin coste de proveedor",
     };
   }
   if (price) {

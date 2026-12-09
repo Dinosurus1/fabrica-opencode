@@ -11,7 +11,13 @@
 
 import type { ExecutionProfileWithAssignments, ProfileInput } from "./mam-db.js";
 
-type ModelChoice = [providerId: string, modelId: string, tokenBudget: number, maxCostUsd: number];
+type ModelChoice = [
+  providerId: string,
+  modelId: string,
+  tokenBudget: number,
+  maxCostUsd: number,
+  variant?: string,
+];
 
 type ProfileSpec = {
   name: string;
@@ -30,6 +36,8 @@ const M = {
   mini: ["opencode-go", "minimax-m3"],
   miniFlash: ["opencode-go", "minimax-m3.1-flash"],
   luna: ["opencode-go", "gpt-6-luna"],
+  sol: ["openai", "gpt-6.1-sol"],
+  solLuna: ["openai", "gpt-6-luna"],
   longcatFree: ["opencode-go", "longcat-2.5-free"],
   dsFree: ["opencode", "deepseek-v4.1-flash-free"],
   glmFree: ["opencode", "glm-5.3-flash-free"],
@@ -88,13 +96,13 @@ const basePolicy = {
 
 function assignment(
   agentId: string,
-  [providerId, modelId, tokenBudget, maxCostUsd]: ModelChoice,
+  [providerId, modelId, tokenBudget, maxCostUsd, variant]: ModelChoice,
 ) {
   return {
     agentId,
     providerId,
     modelId,
-    variant: null,
+    variant: variant ?? null,
     locked: true,
     tokenBudget,
     maxCostUsd,
@@ -279,6 +287,43 @@ const SPECS: ProfileSpec[] = [
       "memory-consolidator": [M.glmFlash[0], M.glmFlash[1], 24_000, 0.05],
       helper: [M.glmFlash[0], M.glmFlash[1], 24_000, 0.05],
       researcher: [M.flash[0], M.flash[1], 64_000, 0.15],
+    },
+  },
+  {
+    name: "Híbrido ChatGPT/Go",
+    description:
+      "Orquestación e implementación con Go; GPT-6.1 Sol acotado para arquitectura, bloqueos y revisiones importantes. Arranque manual.",
+    mode: "manual",
+    policy: {
+      ...basePolicy,
+      allowedProviders: ["opencode-go", "openai", "opencode", "anthropic"],
+      allowSubscription: true,
+      maxConcurrentSubscription: 1,
+      noSilentFallback: false,
+      // Go agotado → free del catálogo → openai/* (rol difícil) → Claude solo
+      // si `claudeFallbackVerified` (hoy: 429 spend limit y anthropic sin conectar).
+      fallbackProviders: ["opencode", "openai"],
+      fallbackModels: [],
+      claudeFallbackVerified: false,
+    },
+    models: {
+      factory: [M.flash[0], M.flash[1], 120_000, 0.25],
+      build: [M.flash[0], M.flash[1], 120_000, 0.25],
+      plan: [M.pro[0], M.pro[1], 96_000, 0.2],
+      explore: [M.flash[0], M.flash[1], 32_000, 0.06],
+      general: [M.flash[0], M.flash[1], 48_000, 0.12],
+      "product-analyst": [M.pro[0], M.pro[1], 48_000, 0.12],
+      architect: [M.sol[0], M.sol[1], 80_000, 0, "medium"],
+      implementer: [M.flash[0], M.flash[1], 120_000, 0.25],
+      "code-reviewer": [M.sol[0], M.sol[1], 80_000, 0, "medium"],
+      "security-reviewer": [M.sol[0], M.sol[1], 64_000, 0, "medium"],
+      "qa-engineer": [M.mini[0], M.mini[1], 64_000, 0.15],
+      "plan-reviewer": [M.sol[0], M.sol[1], 64_000, 0, "medium"],
+      "tech-writer": [M.glmFlash[0], M.glmFlash[1], 32_000, 0.06],
+      "devops-engineer": [M.glmFlash[0], M.glmFlash[1], 48_000, 0.1],
+      "memory-consolidator": [M.glmFlash[0], M.glmFlash[1], 24_000, 0.05],
+      helper: [M.glmFlash[0], M.glmFlash[1], 24_000, 0.05],
+      researcher: [M.flash[0], M.flash[1], 32_000, 0.08],
     },
   },
 ];

@@ -6,11 +6,16 @@
  * tarea; la decisión de modelo vive en código.
  */
 
-import type { ExecutionProfileWithAssignments, ModelRecord, ProfileAssignmentRecord } from "./mam-db.js";
+import type {
+  ExecutionProfileWithAssignments,
+  ModelRecord,
+  PricingKind,
+  ProfileAssignmentRecord,
+} from "./mam-db.js";
 import type { MamRuntime } from "./mam.js";
 import type { PlanTaskRecord } from "./plan-db.js";
 import { isSensitiveTask } from "./paths.js";
-import { modelFamily, routeReview, sameFamily, type ReviewRole } from "./routing.js";
+import { formatModelRef, modelFamily, parseModelRef, sameFamily, type ReviewRole } from "./routing.js";
 
 export type WorkMode = "auto" | "manual" | "hybrid";
 export type SelectionRole = "implementer" | "security" | "code" | "qa";
@@ -18,6 +23,7 @@ export type SelectionRole = "implementer" | "security" | "code" | "qa";
 export interface ModelSelectionInput {
   mam: MamRuntime;
   projectId: string;
+  projectDirectory?: string;
   planId: string;
   task: PlanTaskRecord;
   role: SelectionRole;
@@ -38,6 +44,8 @@ export interface ModelSelection {
   model: string;
   providerId: string;
   modelId: string;
+  variant: string | null;
+  pricingKind: PricingKind | null;
   reason: string;
   requiresApproval: boolean;
   profileId: string | null;
@@ -79,25 +87,50 @@ function policyAllows(model: ModelRecord, policy: Record<string, unknown>): bool
   return true;
 }
 
-export async function activeMode(mam: MamRuntime): Promise<WorkMode> {
-  const appliedId = await mam.store.getAppliedProfile(mam.location);
-  const profile = appliedId
-    ? await mam.store.getProfile(appliedId)
-    : await mam.store.getDefaultProfile();
-  const mode = profile?.mode;
-  return mode === "auto" || mode === "manual" || mode === "hybrid" ? mode : "hybrid";
-}
-
-export async function resolveProfile(mam: MamRuntime): Promise<ResolvedProfile> {
-  const appliedId = await mam.store.getAppliedProfile(mam.location);
-  const profile = appliedId
-    ? await mam.store.getProfile(appliedId)
-    : await mam.store.getDefaultProfile();
+export async function resolveProfile(
+  mam: MamRuntime,
+  projectId?: string,
+  projectDirectory?: string,
+): Promise<ResolvedProfile> {
+  let profile: ExecutionProfileWithAssignments | null = null;
+  if (projectId) {
+    const application = await mam.store.getActiveProfileApplication(projectId);
+    if (application) profile = await mam.store.getProfile(application.profileId);
+  }
+  // Transición: los marcadores antiguos `applied_profile:<location>` solo se
+  // usan si el proyecto es exactamente la location del servidor. Así no se
+  // filtran a otros proyectos del mismo servidor.
+  if (!profile && projectDirectory && projectDirectory === mam.location) {
+    const appliedId = await mam.store.getAppliedProfile(mam.location);
+    if (appliedId) profile = await mam.store.getProfile(appliedId);
+  }
+  if (!profile) profile = await mam.store.getDefaultProfile();
   return {
     profile,
     assignment: null,
     policy: (profile?.policy ?? {}) as Record<string, unknown>,
   };
+}
+
+export async function activeMode(
+  mam: MamRuntime,
+  projectId?: string,
+  projectDirectory?: string,
+): Promise<WorkMode> {
+  const resolved = await resolveProfile(mam, projectId, projectDirectory);
+  const mode = resolved.profile?.mode;
+  return mode === "auto" || mode === "manual" || mode === "hybrid" ? mode : "hybrid";
+}
+
+function assignmentVariant(
+  assignment: ProfileAssignmentRecord | null,
+  providerId: string,
+  modelId: string,
+): string | null {
+  if (!assignment) return null;
+  return assignment.providerId === providerId && assignment.modelId === modelId
+    ? assignment.variant ?? null
+    : null;
 }
 
 function findAssignment(
@@ -114,7 +147,7 @@ function difficultyCostWeight(difficulty: string): number {
 }
 
 export async function selectModel(input: ModelSelectionInput): Promise<ModelSelection> {
-  const resolved = await resolveProfile(input.mam);
+  const resolved = await resolveProfile(input.mam, input.projectId, input.projectDirectory);
   const assignment = findAssignment(resolved.profile, input.agentId);
   const policy = resolved.policy;
 
@@ -133,6 +166,12 @@ export async function selectModel(input: ModelSelectionInput): Promise<ModelSele
     if (!input.authorModel) return true;
     return !sameFamily(input.authorModel, modelRef(model));
   });
+  // Los modelos de suscripción no entran en la selección automática salvo que
+  // el perfil lo autorice explícitamente. En manual sí se permiten porque la
+  // asignación es una decisión explícita.
+  const autoCandidates = candidates.filter(
+    (model) => model.pricingKind !== "subscription" || policy.allowSubscription === true,
+  );
 
   const byRef = new Map(candidates.map((model) => [modelRef(model), model]));
   const assignmentModel = assignment
@@ -150,10 +189,13 @@ export async function selectModel(input: ModelSelectionInput): Promise<ModelSele
         `Modo manual: el modelo ${assignment.providerId}/${assignment.modelId} de ${input.agentId} no está disponible o no cumple la política.`,
       );
     }
+    const variant = assignment.variant ?? null;
     return {
-      model: modelRef(assignmentModel),
+      model: formatModelRef(assignmentModel.providerId, assignmentModel.modelId, variant),
       providerId: assignmentModel.providerId,
       modelId: assignmentModel.modelId,
+      variant,
+      pricingKind: assignmentModel.pricingKind,
       reason: "manual: modelo bloqueado por perfil",
       requiresApproval: false,
       profileId: resolved.profile?.id ?? null,
@@ -164,7 +206,7 @@ export async function selectModel(input: ModelSelectionInput): Promise<ModelSele
     };
   }
 
-  if (candidates.length === 0) {
+  if (autoCandidates.length === 0) {
     throw new Error(
       `No hay modelos factibles para ${input.agentId} con la política actual${reviewRole ? " y la regla de familia independiente" : ""}.`,
     );
@@ -172,10 +214,10 @@ export async function selectModel(input: ModelSelectionInput): Promise<ModelSele
 
   const history = await input.mam.store.modelHistory(input.role);
   const historyByRef = new Map(history.map((item) => [`${item.providerId}/${item.modelId}`, item]));
-  const maxCost = Math.max(...candidates.map((model) => priceOf(model)), 0);
+  const maxCost = Math.max(...autoCandidates.map((model) => priceOf(model)), 0);
   const costWeight = difficultyCostWeight(input.task.difficulty);
 
-  const scored = candidates.map((model) => {
+  const scored = autoCandidates.map((model) => {
     const ref = modelRef(model);
     const item = historyByRef.get(ref);
     const successRate = item && item.runs >= 3 ? item.successes / item.runs : 0.5;
@@ -186,12 +228,13 @@ export async function selectModel(input: ModelSelectionInput): Promise<ModelSele
   });
   scored.sort((left, right) => right.score - left.score || priceOf(left.model) - priceOf(right.model));
   const chosen = scored[0]!;
+  const chosenVariant = assignmentVariant(assignment, chosen.model.providerId, chosen.model.modelId);
 
   const assignmentRef = assignment ? `${assignment.providerId}/${assignment.modelId}` : null;
   const reason =
     chosen.ref === assignmentRef
       ? "auto: preferencia del perfil y mejor score (éxito/coste)"
-      : `auto: mejor score (éxito/coste) sobre ${candidates.length} candidatos`;
+      : `auto: mejor score (éxito/coste) sobre ${autoCandidates.length} candidatos`;
 
   let requiresApproval = false;
   if (input.mode === "hybrid") {
@@ -204,9 +247,11 @@ export async function selectModel(input: ModelSelectionInput): Promise<ModelSele
     requiresApproval = sensitive || retries || moreExpensive;
     if (requiresApproval && input.confirmed !== true) {
       return {
-        model: chosen.ref,
+        model: formatModelRef(chosen.model.providerId, chosen.model.modelId, chosenVariant),
         providerId: chosen.model.providerId,
         modelId: chosen.model.modelId,
+        variant: chosenVariant,
+        pricingKind: chosen.model.pricingKind,
         reason: `${reason}; híbrido requiere aprobación (${
           sensitive ? "tarea sensible" : retries ? "reintentos" : "modelo más caro"
         })`,
@@ -221,9 +266,11 @@ export async function selectModel(input: ModelSelectionInput): Promise<ModelSele
   }
 
   return {
-    model: chosen.ref,
+    model: formatModelRef(chosen.model.providerId, chosen.model.modelId, chosenVariant),
     providerId: chosen.model.providerId,
     modelId: chosen.model.modelId,
+    variant: chosenVariant,
+    pricingKind: chosen.model.pricingKind,
     reason,
     requiresApproval,
     profileId: resolved.profile?.id ?? null,
@@ -244,8 +291,91 @@ export async function defaultReviewModel(
 }
 
 export function fallbackModelForRole(role: SelectionRole, authorModel?: string): string {
-  if (role === "implementer") return "opencode-go/glm-5.3-flash";
-  return routeReview(authorModel ?? "opencode-go/deepseek-v4.1-flash", REVIEW_ROLE[role]);
+  return fallbackModelsForRole(role, authorModel, "other")[0]!;
+}
+
+/**
+ * Modelos Claude vía OpenCode. Solo entran en la cadena con
+ * `claudeVerified: true` (credencial o spend limit comprobados): hoy
+ * `opencode/claude-*` devuelve 429 «Spend limit exhausted» y `anthropic` no
+ * está conectado.
+ */
+export function claudeFallbackModels(): string[] {
+  return [
+    "opencode/claude-sonnet-5-5",
+    "anthropic/claude-sonnet-5-5",
+    "opencode/claude-haiku-5-5",
+  ];
+}
+
+export interface FallbackOptions {
+  /** Modelos `pricing_kind = 'free'` del catálogo; nunca se escriben a mano. */
+  freeModels?: readonly string[];
+  /** Rol difícil o fallback de suscripción permitido por el perfil. */
+  allowSubscription?: boolean;
+  /** Credencial/spend limit de Claude verificados (`policy.claudeFallbackVerified`). */
+  claudeVerified?: boolean;
+}
+
+export function isClaudeViaOpencode(ref: string): boolean {
+  const { providerID } = parseModelRef(ref);
+  return (providerID === "opencode" || providerID === "anthropic") && modelFamily(ref) === "claude";
+}
+
+/** Modelos free del catálogo utilizables (habilitados, autorizados, con tools). */
+export function freeCatalogModels(models: readonly ModelRecord[]): string[] {
+  return models
+    .filter(
+      (model) =>
+        model.pricingKind === "free" &&
+        model.enabled &&
+        model.authorized &&
+        !model.prohibited &&
+        (model.capabilities as Record<string, unknown> | null)?.tools !== false,
+    )
+    .map(modelRef);
+}
+
+/**
+ * Cadena de fallback de OpenCode:
+ * Go agotado → free del catálogo → `openai/*` (solo si se permite) → Claude
+ * (solo verificado). En revisiones se excluye la familia del autor.
+ */
+export function fallbackModelsForRole(
+  role: SelectionRole,
+  authorModel: string | undefined,
+  reason: "go_quota" | "chatgpt_quota" | "other" = "other",
+  options: FallbackOptions = {},
+): string[] {
+  const free = [...(options.freeModels ?? [])];
+  const go = fallbackGoModelForRole(role, authorModel);
+  const subscription = options.allowSubscription ? ["openai/gpt-6.1-sol#medium"] : [];
+  const claude = options.claudeVerified ? claudeFallbackModels() : [];
+  const chain =
+    reason === "go_quota"
+      ? [...free, ...subscription, ...claude]
+      : reason === "chatgpt_quota"
+        ? [go, ...free, ...claude]
+        : [go, ...free, ...subscription, ...claude];
+  const unique = [...new Set(chain)];
+  if (role === "implementer" || !authorModel) return unique;
+  return unique.filter((ref) => !sameFamily(authorModel, ref));
+}
+
+function fallbackGoModelForRole(role: SelectionRole, authorModel?: string): string {
+  if (role === "implementer") return "opencode-go/deepseek-v4.1-flash";
+  const author = authorModel ?? "opencode-go/deepseek-v4.1-flash";
+  const family = modelFamily(author);
+  if (role === "code") return family === "claude" ? "opencode-go/deepseek-v4.1-flash" : "opencode-go/claude-haiku-5-5";
+  if (role === "security") return family === "glm" ? "opencode-go/deepseek-v4.1-flash" : "opencode-go/glm-5.3-flash";
+  return family === "minimax" ? "opencode-go/gpt-6-luna" : "opencode-go/minimax-m3";
+}
+
+export function isQuotaError(error: unknown): boolean {
+  const text = (error instanceof Error ? error.message : String(error ?? "")).toLowerCase();
+  return /\b429\b|rate[\s_-]*limit|too many requests|quota|usage limit|insufficient.*(quota|credit|balance)|capacity exceeded/.test(
+    text,
+  );
 }
 
 export function familyOf(model: string): string {

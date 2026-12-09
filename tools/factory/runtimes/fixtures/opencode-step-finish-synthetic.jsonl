@@ -1,0 +1,8 @@
+{"type":"synthetic_fixture","description":"Sintético según StepFinishPart de @opencode/schema. No es captura real exitosa del CLI; captura aislada bloqueada por EPERM listen."}
+{"type":"step_start","part":{"type":"step-start","id":"synthetic-start"}}
+{"type":"step_finish","part":{"type":"step-finish","id":"synthetic-zero","cost":0}}
+{"type":"tool_use","part":{"type":"tool","cost":99,"state":{"output":"Documento de ejemplo: cost=123 USD; no es gasto del CLI"}}}
+{"type":"text","part":{"type":"text","text":"cost_usd: 999; texto sintético, no gasto"}}
+{"type":"step_finish","part":{"type":"step-finish","id":"synthetic-step-1","cost":0.00012}}
+{"type":"step_finish","part":{"type":"step-finish","id":"synthetic-step-1","cost":0.00012}}
+{"type":"step_finish","part":{"type":"step-finish","id":"synthetic-step-2","cost":0.00023}}

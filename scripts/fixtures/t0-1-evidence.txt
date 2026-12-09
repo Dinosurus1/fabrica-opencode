@@ -1,0 +1,146 @@
+# T0.1 — evidencia de ejecución (2026-11-17)
+
+Worktree: ~/.local/share/opencode/worktrees/fabrica-brain/plan-22a98522-6a5c7d7f
+Rama: factory/22a985-t0-1-scripts-de-backup-y-restauracion-verificada
+HEAD de código al ejecutar: 914d593 (el commit de esta evidencia es posterior)
+Base de trabajo: opencode_memory_dev. opencode_memory no se tocó.
+Las URLs se pasaron solo por entorno; no se imprimen ni se guardan aquí.
+
+## 0. Cadena de commits (main..HEAD antes del commit de evidencia)
+
+a0dd749c46b1597739ba50a2a8228fa5dd83fa1b
+bacd435f79b10b7c81600cfe838848c4bfd2cab7
+afe9b8e17919195f1bbaa904e3f78787452c29f9
+dcf1e621c4b623f800da1c05ca0cdb6523ba5923
+0355ec234dd2ba6776f545751cb05e33f6ea4094
+ec2c3fcae56ddfd4ec95307fbb0fd2b1d33c2be1
+6df0ce3e2715b74eefc9764a113655dc3ecbec54
+fa33b953034c2d8f3be810994b33ff01e4d34975
+e84f29aca94f2b02637bd2d870257f03425b2279
+b9194da129ba4b9008d46247158e46252ed25281
+e904b60393776c7055eb42115f31ce2a28bc8497
+a5621fed776f6bf68579383dd335de295112979a
+728f9198dee3ee5ecb9d6dca7dfeab4bfab269fd
+3b7814dce895d381f544f80006ef97beb9824b06
+914d5934a27f16f95df8b561ab5be8654704dc94 (commit de la validación de TMPDIR; HEAD al ejecutar)
+
+`git status --porcelain=v1` antes de escribir este log: vacío.
+`bash -n scripts/backup-db.sh` y `bash -n scripts/restore-check.sh`: rc=0.
+`python3 -m json.tool scripts/fixtures/memory-expected.json`: JSON válido.
+`git ls-files -s`: 100755 para backup-db.sh y restore-check.sh.
+
+## 1. Restore del dump de referencia
+
+$ scripts/restore-check.sh ~/backups/factory-brain-pre/opencode_memory-20261116-200628.dump
+TMPDIR por defecto: /tmp (modo 1777, sticky); el script lo acepta y crea el temporal dentro de un subdirectorio 700.
+restore-check: SHA256 verificado contra .sha256
+restore-check: base temporal fabrica_restore_check_20261117154732_109680_16395 creada
+OK    tablas public                23
+OK    memorias totales             471
+OK    memorias activas             180
+INFO  nombres de tablas            el fixture no incluye nombres; solo se comparan conteos
+restore-check: OK restauración verificada (tablas=23, memorias=471, activas=180)
+restore-check: base temporal fabrica_restore_check_20261117154732_109680_16395 eliminada
+rc=0
+
+## 2. Backup de opencode_memory_dev
+
+Conteos SQL inmediatamente antes: {"tables":23,"total":492,"active":201}
+$ FACTORY_SOURCE_DATABASE_URL=<entorno> FACTORY_BACKUP_DIR=<destino-privado> scripts/backup-db.sh
+backup-db: OK base=opencode_memory_dev dump=<destino-privado>/opencode_memory_dev-20261117-154835-110453-6627.dump
+backup-db: sha256=6cc6455622e93c572392fa0a276d4ca3d19ce3532cd114014c6cfd96b5018582 bytes=3437927
+backup-db: tablas=23 memorias_total=492 memorias_activas=201
+Conteos SQL inmediatamente después: {"tables":23,"total":492,"active":201}
+rc=0
+Archivos: dump 600, .sha256 600, manifest 600; 3 archivos, 0 directorios .partial-*.
+Manifiesto: {"database":"opencode_memory_dev","resolved_database":"opencode_memory_dev","counts":{"tables":23,"memories_total":492,"memories_active":201},"bytes":3437927,"format":"pg_dump-custom"}
+
+## 3. Restore del dump nuevo contra su manifiesto
+
+Fixture temporal generado desde el manifiesto: 23/492/201.
+$ scripts/restore-check.sh <dump-nuevo> <fixture-del-manifiesto>
+restore-check: SHA256 verificado contra .sha256
+restore-check: base temporal fabrica_restore_check_20261117154858_110810_11763 creada
+OK    tablas public                23
+OK    memorias totales             492
+OK    memorias activas             201
+INFO  nombres de tablas            el fixture no incluye nombres; solo se comparan conteos
+restore-check: OK restauración verificada (tablas=23, memorias=492, activas=201)
+restore-check: base temporal fabrica_restore_check_20261117154858_110810_11763 eliminada
+rc=0
+
+## 4. Casos negativos
+
+Destino con bits de escritura de grupo/otros (777):
+$ FACTORY_SOURCE_DATABASE_URL=<entorno-ficticio> FACTORY_BACKUP_DIR=<destino-777> scripts/backup-db.sh
+backup-db: el destino <destino-777> es escribible por grupo u otros; usa un directorio privado
+rc=1; residuos=0
+
+Dump vacío:
+$ scripts/restore-check.sh <archivo-vacio>
+restore-check: el dump está vacío
+rc=1
+
+Origen opencode_memory:
+$ FACTORY_SOURCE_DATABASE_URL=<url-ficticia>/opencode_memory scripts/backup-db.sh
+backup-db: origen rechazado: opencode_memory es la base real y no se toca en esta fase
+backup-db: fallo; parciales eliminados
+rc=1; residuos=0
+
+Fallos inyectados de mv (1/2/3):
+mv1 rc=1 residuos=0
+mv2 rc=1 residuos=0
+mv3 rc=1 residuos=0
+
+## 5. Concurrencia y señales
+
+Dos backups concurrentes sobre el mismo destino privado:
+rc1=0 rc2=0
+archivos=6 dirs_parciales=0
+(opencode_memory_dev-...dump, .sha256, .manifest.json × 2, con nombres únicos)
+
+SIGTERM durante el pause de restore:
+restore-check: base temporal fabrica_restore_check_20261117154956_112015_2532 creada
+restore-check: base temporal fabrica_restore_check_20261117154956_112015_2532 eliminada
+rc=130; bases fabrica_restore_check_* restantes=0
+
+SIGTERM entre CREATE DATABASE y CREATED (hook FACTORY_RESTORE_TEST_PAUSE_AFTER_CREATE):
+restore-check: base temporal fabrica_restore_check_20261117155713_120343_10967 eliminada
+rc=130; bases fabrica_restore_check_* restantes=0
+
+TMPDIR escribible por grupo/otros sin sticky bit (777):
+$ TMPDIR=<tmpdir-777> scripts/restore-check.sh <dump-referencia>
+restore-check: TMPDIR es escribible por grupo u otros y no tiene sticky bit; usa un directorio privado o /tmp
+rc=1; bases fabrica_restore_check_* restantes=0
+
+TMPDIR por defecto /tmp (1777 sticky): es el caso del restore de referencia de §1; rc=0, 23/471/180.
+
+TMPDIR privado 700:
+$ TMPDIR=<tmpdir-700> scripts/restore-check.sh <dump-referencia>
+OK    tablas public                23
+OK    memorias totales             471
+OK    memorias activas             180
+restore-check: OK restauración verificada (tablas=23, memorias=471, activas=180)
+rc=0; restos en el tmpdir=0
+
+## 6. Compuertas registradas sobre 728f919
+
+Security separado: a6944055-649d-4b01-8262-412ddc0e1154
+  status=pass; security fail no bloqueante (20 hallazgos preexistentes); blocking_failures=[]
+Gate final previo al log: a5d4b4f0-e33d-49c3-8add-9e001fb02a32
+  status=pass; 3 pass, 0 fail, 1 skipped (format sin comando); blocking_failures=[]
+El gate final se repite sobre el commit que incluye este log; su ID queda en el cierre de T0.1.
+
+## 7. Revisiones sobre 728f919
+
+code: changes_required en la primera pasada (TMPDIR padre no validado); corregido en 914d593.
+security: approved (0 blocking).
+qa: changes_required (1 blocking): limitación de acceso al worktree externo; sin defecto funcional.
+Este log se añade para que QA pueda contrastar la salida cruda; la revisión de QA se repite sobre el commit final.
+
+## 8. Límites
+
+- No se ejecutó contra opencode_memory; solo opencode_memory_dev y bases temporales.
+- No se guardan DSN, contraseñas ni el contenido del dump.
+- Los conteos de dev pueden variar si hay escrituras concurrentes; por eso el manifiesto se compara con los conteos capturados justo antes.
+- La restauración de un dump no confiable sigue requiriendo un rol de mínimos privilegios y origen confiable; este log no cambia esa política.

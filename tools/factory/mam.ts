@@ -20,6 +20,7 @@ import type {
   ProfileMode,
   ProfilePolicy,
 } from "./mam-db.js";
+import { createHash } from "node:crypto";
 import { BUILTIN_PROFILES } from "./profile-templates.js";
 import { recommendProfile } from "./profile-recommend.js";
 import { fail, ok, type ToolDef } from "./types.js";
@@ -33,6 +34,8 @@ export interface MamRuntime {
 
 export interface MamToolsDeps {
   mam: MamRuntime;
+  resolveProject: (sessionID: string) => Promise<{ projectId: string; directory: string; name: string }>;
+  permission: { assert: (input: Record<string, unknown>) => Promise<void> };
 }
 
 export function createMamRuntime(store: MamStore, runtime: any, location: string): MamRuntime {
@@ -69,9 +72,27 @@ function toModelInput(raw: Record<string, unknown>): ModelInput {
   const base = (costs.find((entry) => !entry.tier) ?? costs[0] ?? {}) as Record<string, unknown>;
   const cache = (base.cache ?? {}) as Record<string, unknown>;
   const limit = (raw.limit ?? {}) as Record<string, unknown>;
+  const providerId = String(raw.providerID ?? raw.providerId ?? "");
+  const costInput = typeof base.input === "number" ? base.input : null;
+  const costOutput = typeof base.output === "number" ? base.output : null;
+  const costCacheRead = typeof cache.read === "number" ? cache.read : null;
+  const costCacheWrite = typeof cache.write === "number" ? cache.write : null;
+  const allZero =
+    costs.length > 0 &&
+    [costInput, costOutput, costCacheRead, costCacheWrite].every((value) => value === null || value === 0);
+  const pricingKind: ModelInput["pricingKind"] =
+    costs.length === 0
+      ? providerId === "openai"
+        ? "subscription"
+        : providerId === "ollama"
+          ? "local"
+          : "unknown"
+      : allZero
+        ? "free"
+        : "metered";
   return {
-    providerId: String(raw.providerID ?? raw.providerId ?? ""),
-    modelId: String(raw.modelID ?? raw.modelId ?? raw.id ?? ""),
+    providerId,
+    modelId: String(raw.id ?? raw.modelId ?? raw.modelID ?? ""),
     name: raw.name ? String(raw.name) : null,
     family: raw.family ? String(raw.family) : null,
     type: raw.type ? String(raw.type) : "chat",
@@ -80,10 +101,11 @@ function toModelInput(raw: Record<string, unknown>): ModelInput {
     contextLimit: typeof limit.context === "number" ? limit.context : null,
     inputLimit: typeof limit.input === "number" ? limit.input : null,
     outputLimit: typeof limit.output === "number" ? limit.output : null,
-    costInput: typeof base.input === "number" ? base.input : null,
-    costOutput: typeof base.output === "number" ? base.output : null,
-    costCacheRead: typeof cache.read === "number" ? cache.read : null,
-    costCacheWrite: typeof cache.write === "number" ? cache.write : null,
+    costInput,
+    costOutput,
+    costCacheRead,
+    costCacheWrite,
+    pricingKind,
     capabilities:
       raw.capabilities && typeof raw.capabilities === "object"
         ? (raw.capabilities as Record<string, unknown>)
@@ -129,6 +151,7 @@ function asPolicy(value: unknown): ProfilePolicy {
   const raw = value as Record<string, unknown>;
   const strings = (input: unknown): string[] | undefined =>
     Array.isArray(input) ? input.map(String).filter(Boolean) : undefined;
+  const bool = (input: unknown): boolean | undefined => (typeof input === "boolean" ? input : undefined);
   return {
     allowedProviders: strings(raw.allowedProviders ?? raw.allowed_providers),
     allowedModels: strings(raw.allowedModels ?? raw.allowed_models),
@@ -151,6 +174,10 @@ function asPolicy(value: unknown): ProfilePolicy {
         : typeof raw.no_silent_fallback === "boolean"
           ? raw.no_silent_fallback
           : undefined,
+    allowSubscription: bool(raw.allowSubscription ?? raw.allow_subscription),
+    allowSubscriptionFallback: bool(raw.allowSubscriptionFallback ?? raw.allow_subscription_fallback),
+    claudeFallbackVerified: bool(raw.claudeFallbackVerified ?? raw.claude_fallback_verified),
+    fallbackModels: strings(raw.fallbackModels ?? raw.fallback_models),
   };
 }
 
@@ -432,80 +459,104 @@ export async function syncCatalogFromRuntime(mam: MamRuntime): Promise<{
 }
 
 export interface ApplyProfileOptions {
+  projectId: string;
+  projectDirectory?: string;
   makeDefault?: boolean;
   sessionId?: string;
+  approvalId?: string;
 }
 
+export function profileRevision(profile: ExecutionProfileWithAssignments): string {
+  const assignments = profile.assignments
+    .map((assignment) => `${assignment.agentId}:${assignment.providerId}/${assignment.modelId}#${assignment.variant ?? ""}`)
+    .sort()
+    .join(",");
+  return createHash("sha256")
+    .update(`${profile.id}|${profile.updatedAt}|${profile.mode}|${profile.policy ? JSON.stringify(profile.policy) : ""}|${assignments}`)
+    .digest("hex")
+    .slice(0, 24);
+}
+
+/**
+ * Aplica un perfil a un proyecto concreto. No registra transforms globales:
+ * la selección efectiva se resuelve por ejecución (selectModel) y la sesión
+ * primaria se actualiza solo si se pasa `sessionId`.
+ */
 export async function applyProfileFromStore(
   mam: MamRuntime,
   profile: ExecutionProfileWithAssignments,
-  options: ApplyProfileOptions = {},
-): Promise<{ warnings: string[]; sessionUpdated: boolean }> {
-  const { runtime } = mam;
+  options: ApplyProfileOptions,
+): Promise<{
+  warnings: string[];
+  sessionUpdated: boolean;
+  application: Awaited<ReturnType<MamStore["setProfileApplication"]>>;
+}> {
   const warnings: string[] = [];
-  const updatedModels: Array<{
-    agentId: string;
-    providerId: string;
-    modelId: string;
-    variant: string | null;
-  }> = [];
-  if (mam.activeRegistration) {
-    await mam.activeRegistration.dispose();
-    mam.activeRegistration = null;
-  }
-  mam.activeRegistration = await runtime.agent.transform((editor: any) => {
-    for (const assignment of profile.assignments) {
-      const agent = editor.get(assignment.agentId);
-      if (!agent) {
-        warnings.push(`El agente ${assignment.agentId} ya no existe; se omite.`);
-        continue;
-      }
-      agent.model = {
-        providerID: assignment.providerId,
-        id: assignment.modelId,
-        ...(assignment.variant ? { variant: assignment.variant } : {}),
-      };
-      updatedModels.push({
-        agentId: assignment.agentId,
-        providerId: assignment.providerId,
-        modelId: assignment.modelId,
-        variant: assignment.variant ?? null,
-      });
-    }
+  const revision = profileRevision(profile);
+  const application = await mam.store.setProfileApplication({
+    profileId: profile.id,
+    projectId: options.projectId,
+    location: options.projectDirectory ?? null,
+    scope: options.sessionId ? "session" : "project",
+    sessionId: options.sessionId ?? null,
+    profileRevision: revision,
+    approvalId: options.approvalId ?? null,
   });
-  await runtime.agent.reload();
-  // El catálogo persistido alimenta la página de agentes; si no se actualiza,
-  // muestra los modelos anteriores hasta la próxima sincronización manual.
-  await Promise.all(
-    updatedModels.map((item) =>
-      mam.store.setAgentModel(item.agentId, item.providerId, item.modelId, item.variant),
-    ),
-  );
-  await mam.store.setAppliedProfile(mam.location, profile.id);
 
-  if (options.makeDefault === true) {
-    await mam.store.setDefaultProfile(profile.id);
+  // Transición: conserva el marcador antiguo solo para el proyecto que es la
+  // location del servidor. `resolveProfile` no lo usa para otros proyectos.
+  if (options.projectDirectory && options.projectDirectory === mam.location) {
+    await mam.store.setAppliedProfile(mam.location, profile.id);
   }
+  if (options.makeDefault === true) await mam.store.setDefaultProfile(profile.id);
 
   let sessionUpdated = false;
   if (options.sessionId) {
-    const factoryAssignment =
-      profile.assignments.find((assignment) => assignment.agentId === "factory") ??
-      profile.assignments[0];
-    if (factoryAssignment) {
-      await runtime.session.switchModel({
-        sessionID: options.sessionId,
-        model: {
-          providerID: factoryAssignment.providerId,
-          id: factoryAssignment.modelId,
-          ...(factoryAssignment.variant ? { variant: factoryAssignment.variant } : {}),
-        },
-      });
-      sessionUpdated = true;
+    try {
+      const session = (await mam.runtime.session.get({ sessionID: options.sessionId })) as Record<string, unknown>;
+      const agentId = String(session.agent ?? "");
+      const assignment =
+        profile.assignments.find((item) => item.agentId === agentId) ??
+        profile.assignments.find((item) => item.agentId === "factory") ??
+        profile.assignments[0];
+      if (!assignment) {
+        warnings.push("El perfil no tiene asignaciones; no se cambió la sesión.");
+      } else {
+        await mam.runtime.session.switchModel({
+          sessionID: options.sessionId,
+          model: {
+            providerID: assignment.providerId,
+            id: assignment.modelId,
+            ...(assignment.variant ? { variant: assignment.variant } : {}),
+          },
+        });
+        sessionUpdated = true;
+      }
+    } catch (error) {
+      warnings.push(`No se pudo actualizar la sesión: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
-  return { warnings, sessionUpdated };
+  return { warnings, sessionUpdated, application };
+}
+
+export function resolveProfileForProject(
+  mam: MamRuntime,
+  projectId: string,
+  projectDirectory?: string,
+): Promise<ExecutionProfileWithAssignments | null> {
+  return (async () => {
+    const application = await mam.store.getActiveProfileApplication(projectId);
+    if (application) {
+      const profile = await mam.store.getProfile(application.profileId);
+      if (profile) return profile;
+    }
+    if (projectDirectory && projectDirectory === mam.location) {
+      const legacyId = await mam.store.getAppliedProfile(mam.location);
+      if (legacyId) return mam.store.getProfile(legacyId);
+    }
+    return mam.store.getDefaultProfile();
+  })();
 }
 
 export function createMamTools(deps: MamToolsDeps): ToolDef[] {
@@ -719,9 +770,11 @@ export function createMamTools(deps: MamToolsDeps): ToolDef[] {
             assignments: saved.assignments.length,
             isDefault: saved.isDefault,
           });
-          // Editar el perfil aplicado deja de garantizar que los agentes usen
-          // esas asignaciones: se invalida la marca para no mentir en la UI.
+          // Editar un perfil revoca sus aplicaciones activas: la nueva versión
+          // debe aplicarse de forma explícita y auditada.
           let unapplied = false;
+          const revoked = await store.revokeProfileApplicationsForProfile(saved.id);
+          if (revoked > 0) unapplied = true;
           const applied = await store.getAppliedProfile(deps.mam.location);
           if (applied === saved.id) {
             await store.clearAppliedProfile(deps.mam.location);
@@ -766,19 +819,21 @@ export function createMamTools(deps: MamToolsDeps): ToolDef[] {
     {
       name: "model_profile_apply",
       description:
-        "Aplica un perfil a los agentes de OpenCode. Sin confirmed=true solo devuelve la vista previa. No cambia permisos, prompts ni skills.",
+        "Aplica un perfil a un proyecto concreto. Sin confirmed=true solo devuelve la vista previa. Exige aprobación humana efectiva (permission.assert o approval_id de un solo uso); confirmed=true por sí solo no autoriza.",
       input: {
         type: "object",
         properties: {
           id: { type: "string" },
           confirmed: { type: "boolean", default: false },
           make_default: { type: "boolean", default: false },
+          project_id: { type: "string", description: "Proyecto destino; por defecto, el de la sesión." },
+          approval_id: { type: "string", description: "Aprobación de un solo uso ya autorizada por la UI." },
           session_id: { type: "string", description: "Sesión cuyo modelo se actualiza tras aplicar el perfil." },
         },
         required: ["id"],
         additionalProperties: false,
       },
-      async execute(input) {
+      async execute(input, context) {
         try {
           const id = asString(input.id);
           if (!id) return fail("Falta el id del perfil.");
@@ -797,10 +852,17 @@ export function createMamTools(deps: MamToolsDeps): ToolDef[] {
           if (errors.length > 0) {
             return ok({ applied: false, issues, requires_fix: true });
           }
+          const currentProject = await deps.resolveProject(String(context.sessionID));
+          const projectId = asString(input.project_id) || currentProject.projectId;
+          const projectDirectory = projectId === currentProject.projectId ? currentProject.directory : undefined;
+          const revision = profileRevision(profile);
           if (input.confirmed !== true) {
             return ok({
               applied: false,
               requires_confirmation: true,
+              requires_approval: true,
+              project_id: projectId,
+              profile_revision: revision,
               profile: {
                 id: profile.id,
                 name: profile.name,
@@ -809,19 +871,78 @@ export function createMamTools(deps: MamToolsDeps): ToolDef[] {
               issues,
             });
           }
+
+          let approvalId = asString(input.approval_id);
+          if (approvalId) {
+            const approval = await store.getApproval(approvalId);
+            if (
+              !approval ||
+              approval.action !== "profile.apply" ||
+              approval.resource !== profile.id ||
+              approval.scope !== projectId ||
+              approval.version !== revision ||
+              approval.status !== "approved"
+            ) {
+              return fail("La aprobación no corresponde a este perfil, proyecto o revisión, o ya no es válida.");
+            }
+            const consumed = await store.consumeApproval(approvalId, String(context.sessionID));
+            if (!consumed) return fail("La aprobación ya se usó, caducó o fue revocada.");
+          } else {
+            await deps.permission.assert({
+              sessionID: String(context.sessionID),
+              agent: context.agent,
+              source: { type: "tool", messageID: String(context.messageID), id: String(context.id) },
+              action: "profile.apply",
+              resources: [profile.id, projectId],
+              save: [`profile.apply:${profile.id}:${projectId}`],
+              metadata: {
+                tool: "model_profile_apply",
+                profile_id: profile.id,
+                project_id: projectId,
+                profile_revision: revision,
+              },
+            });
+            const created = await store.createApproval({
+              action: "profile.apply",
+              resource: profile.id,
+              scope: projectId,
+              version: revision,
+              status: "approved",
+              requestedBySession: String(context.sessionID),
+              requestedByAgent: String(context.agent),
+              approvedBySession: String(context.sessionID),
+              ttlSeconds: 300,
+              metadata: { tool: "model_profile_apply", project_id: projectId },
+            });
+            const consumed = await store.consumeApproval(created.id, String(context.sessionID));
+            if (!consumed) return fail("No se pudo consumir la aprobación recién creada.");
+            approvalId = created.id;
+          }
+
           const result = await applyProfileFromStore(deps.mam, profile, {
+            projectId,
+            projectDirectory,
             makeDefault: input.make_default === true,
             sessionId: asString(input.session_id) || undefined,
+            approvalId,
           });
           const sessionID = asString(input.session_id);
           await store.audit("profile.apply", profile.id, {
             name: profile.name,
             makeDefault: input.make_default === true,
+            projectId,
+            projectDirectory: projectDirectory ?? null,
             sessionId: sessionID || null,
             assignments: profile.assignments.length,
+            profileRevision: revision,
+            approvalId,
           });
           return ok({
             applied: true,
+            scope: "project",
+            project_id: projectId,
+            profile_revision: revision,
+            approval_id: approvalId,
             profile: {
               id: profile.id,
               name: profile.name,

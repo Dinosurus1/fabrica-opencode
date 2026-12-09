@@ -1,0 +1,183 @@
+#!/usr/bin/env bash
+# Comprueba que un árbol de la fábrica se puede publicar sin datos privados.
+#
+#   factory-check-publico [<ref>]            revisa el árbol de <ref> (HEAD por defecto)
+#   factory-check-publico --dir <carpeta>    revisa una carpeta tal cual
+#   factory-check-publico --historial <rango de git log>
+#                                            revisa autores, mensajes y líneas añadidas
+#                                            de esos commits (p. ej. origin/main..HEAD)
+#   factory-check-publico --instalar-hook [<repo>]
+#                                            instala un pre-push que revisa el árbol y el
+#                                            historial de cada ref enviada
+#
+# Revisa: secretos (gitleaks), una lista negra local de nombres privados,
+# rutas absolutas del home, symlinks y rutas que nunca se publican. En el
+# historial, también nombres y correos de autor y committer.
+#
+# La lista negra vive fuera de git: $FACTORY_PRIVADO o
+# ${XDG_CONFIG_HOME:-~/.config}/factory/privado.txt. Una expresión regular
+# extendida por línea (sin distinguir mayúsculas); `#` comenta.
+#
+# Salida: 0 limpio, 1 hallazgos, 2 error de uso o de entorno.
+set -euo pipefail
+
+lista="${FACTORY_PRIVADO:-${XDG_CONFIG_HOME:-$HOME/.config}/factory/privado.txt}"
+
+uso() { sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+
+patrones_privados() { [[ -r "$lista" ]] && grep -vE '^\s*(#|$)' "$lista" || true; }
+
+# Commits que se van a publicar: quién los firma, qué dicen y qué añaden.
+revisar_historial() {
+  local hallazgos=0 patrones meta parches salida
+  git rev-list --quiet "$@" >/dev/null 2>&1 || { echo "Rango no válido: $*" >&2; exit 2; }
+  echo "Revisando el historial: $* ($(git rev-list --count "$@") commits)"
+  patrones="$(patrones_privados)"
+  meta="$(git log --format='%h autor: %an <%ae> · committer: %cn <%ce>%n%h mensaje: %B' "$@")"
+  parches="$(git log -p --format='commit %h' "$@" | awk '/^commit /{c=$2} /^\+/ && !/^\+\+\+ /{print c": "$0}')"
+  if [[ -n "$patrones" ]]; then
+    if salida="$(printf '%s\n' "$meta" | grep -iE -f <(printf '%s\n' "$patrones"))"; then
+      echo "✗ autores, correos o mensajes con datos privados:"; printf '%s\n' "$salida" | cut -c1-200 | head -40 | sed 's/^/    /'
+      hallazgos=$((hallazgos + 1))
+    fi
+    if salida="$(printf '%s\n' "$parches" | grep -iE -f <(printf '%s\n' "$patrones"))"; then
+      echo "✗ líneas añadidas con nombres de la lista negra:"; printf '%s\n' "$salida" | cut -c1-200 | head -40 | sed 's/^/    /'
+      hallazgos=$((hallazgos + 1))
+    fi
+  else
+    echo "! Sin lista negra en $lista: no se buscan nombres privados."
+  fi
+  if [[ -n "${HOME:-}" && "$HOME" != "/" ]] && salida="$(printf '%s\n' "$parches" | grep -F "$HOME/")"; then
+    echo "✗ líneas añadidas con rutas de $HOME:"; printf '%s\n' "$salida" | cut -c1-200 | head -40 | sed 's/^/    /'
+    hallazgos=$((hallazgos + 1))
+  fi
+  if command -v gitleaks >/dev/null 2>&1; then
+    if ! salida="$(gitleaks git . --no-banner --redact --exit-code 1 --log-opts="$*" 2>&1)"; then
+      echo "✗ gitleaks encontró posibles secretos en el historial:"; printf '%s\n' "$salida" | grep -E 'Finding|RuleID|Commit|File' | head -40 | sed 's/^/    /'
+      hallazgos=$((hallazgos + 1))
+    fi
+  else
+    echo "✗ gitleaks no está instalado."; hallazgos=$((hallazgos + 1))
+  fi
+  if ((hallazgos)); then echo "Historial no publicable: $hallazgos tipo(s) de hallazgo."; exit 1; fi
+  echo "✓ Historial publicable."
+  exit 0
+}
+
+instalar_hook() {
+  local repo="${1:-.}" git_dir hook script
+  git_dir="$(git -C "$repo" rev-parse --absolute-git-dir)" || exit 2
+  hook="$git_dir/hooks/pre-push"
+  script="$(readlink -f "${BASH_SOURCE[0]}")"
+  if [[ -e "$hook" ]] && ! grep -q 'factory-check-publico' "$hook"; then
+    echo "Ya hay un pre-push en $hook que no es de la fábrica; no lo sustituyo." >&2
+    exit 2
+  fi
+  mkdir -p "$(dirname "$hook")"
+  cat >"$hook" <<EOF
+#!/usr/bin/env bash
+# factory-check-publico: no deja publicar un árbol ni un historial con datos privados.
+set -euo pipefail
+remoto="\$1"
+while read -r _ local_sha _ remote_sha; do
+  [[ "\$local_sha" =~ ^0+\$ ]] && continue
+  "$script" "\$local_sha" || { echo "pre-push: el árbol de \$local_sha no es publicable (ver arriba)." >&2; exit 1; }
+  if [[ "\$remote_sha" =~ ^0+\$ ]] || ! git cat-file -e "\$remote_sha^{commit}" 2>/dev/null; then
+    rango=("\$local_sha" --not --remotes="\$remoto")
+  else
+    rango=("\$remote_sha..\$local_sha")
+  fi
+  [[ -z "\$(git rev-list "\${rango[@]}" | head -1)" ]] && continue
+  "$script" --historial "\${rango[@]}" || { echo "pre-push: el historial de \$local_sha no es publicable (ver arriba)." >&2; exit 1; }
+done
+EOF
+  chmod 755 "$hook"
+  echo "pre-push instalado en $hook"
+  [[ -r "$lista" ]] || echo "Aviso: falta la lista negra $lista (crea una expresión por línea)." >&2
+  exit 0
+}
+
+objetivo="HEAD"
+dir=""
+case "${1:-}" in
+  -h|--help) uso ;;
+  --instalar-hook) instalar_hook "${2:-.}" ;;
+  --historial) shift; [[ $# -gt 0 ]] || uso; revisar_historial "$@" ;;
+  --dir) [[ -n "${2:-}" && -d "$2" ]] || uso; dir="$(cd "$2" && pwd)" ;;
+  "") ;;
+  *) objetivo="$1" ;;
+esac
+
+tmp=""
+limpiar() { [[ -n "$tmp" ]] && rm -rf -- "$tmp"; }
+trap limpiar EXIT
+
+if [[ -z "$dir" ]]; then
+  git rev-parse --verify --quiet "$objetivo^{tree}" >/dev/null || { echo "No es una ref válida: $objetivo" >&2; exit 2; }
+  tmp="$(mktemp -d "${TMPDIR:-/tmp}/factory-publico.XXXXXX")"
+  git archive --format=tar "$objetivo" | tar -x -C "$tmp"
+  dir="$tmp"
+  etiqueta="$(git rev-parse --short "$objetivo") ($objetivo)"
+else
+  etiqueta="$dir"
+fi
+
+hallazgos=0
+fallo() { echo "✗ $1"; hallazgos=$((hallazgos + 1)); }
+mostrar() { sed "s|^$dir/||" | cut -c1-200 | head -40 | sed 's/^/    /'; }
+
+echo "Revisando $etiqueta"
+
+# 1. Secretos.
+if command -v gitleaks >/dev/null 2>&1; then
+  if ! salida="$(gitleaks dir "$dir" --no-banner --redact --exit-code 1 2>&1)"; then
+    fallo "gitleaks encontró posibles secretos:"
+    printf '%s\n' "$salida" | grep -E 'Finding|RuleID|File|Line' | mostrar
+  fi
+else
+  fallo "gitleaks no está instalado: sin él no se puede certificar que no hay secretos."
+fi
+
+# 2. Lista negra local.
+if [[ -r "$lista" ]]; then
+  patrones="$(grep -vE '^\s*(#|$)' "$lista" || true)"
+  if [[ -n "$patrones" ]]; then
+    if coincidencias="$(grep -rIinE --exclude-dir=.git --exclude=.git -f <(printf '%s\n' "$patrones") "$dir" 2>/dev/null)"; then
+      fallo "nombres de la lista negra ($lista):"
+      printf '%s\n' "$coincidencias" | mostrar
+    fi
+    if nombres="$(find "$dir" -mindepth 1 -path "$dir/.git" -prune -o -print | sed "s|^$dir/||" | grep -iE -f <(printf '%s\n' "$patrones"))"; then
+      fallo "rutas con nombres de la lista negra:"
+      printf '%s\n' "$nombres" | mostrar
+    fi
+  fi
+else
+  echo "! Sin lista negra en $lista: no se buscan nombres de clientes ni de proyectos privados."
+fi
+
+# 3. Rutas absolutas del home de quien publica.
+if [[ -n "${HOME:-}" && "$HOME" != "/" ]]; then
+  if coincidencias="$(grep -rIn --exclude-dir=.git --exclude=.git -F "$HOME/" "$dir" 2>/dev/null)"; then
+    fallo "rutas absolutas de $HOME (usa ~/ o una variable):"
+    printf '%s\n' "$coincidencias" | mostrar
+  fi
+fi
+
+# 4. Symlinks (p. ej. node_modules enlazados).
+if enlaces="$(find "$dir" -path "$dir/.git" -prune -o -type l -print | grep .)"; then
+  fallo "symlinks en el árbol:"
+  printf '%s\n' "$enlaces" | mostrar
+fi
+
+# 5. Rutas que nunca se publican.
+prohibidas='^(docs/projects/(?!fabrica-brain/)|projects/(?!fabrica-brain\.json$)[^/]+\.json$|plugins/opencode-memory/|\.factory/tasks/|(.*/)?\.env(\.(?!example$)[^/]*)?$|.*\.local\.md$|.*\.(pem|key|p12)$|(.*/)?(service|credentials)\.json$)'
+if malas="$(cd "$dir" && find . -path ./.git -prune -o -type f -print | sed 's|^\./||' | grep -P "$prohibidas")"; then
+  fallo "archivos que no se publican (clientes, memoria privada, secretos locales):"
+  printf '%s\n' "$malas" | mostrar
+fi
+
+if ((hallazgos)); then
+  echo "No publicable: $hallazgos tipo(s) de hallazgo."
+  exit 1
+fi
+echo "✓ Publicable: sin secretos, sin nombres privados, sin rutas del home ni symlinks."

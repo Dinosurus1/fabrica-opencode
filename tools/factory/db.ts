@@ -153,7 +153,7 @@ export interface ReviewUsage {
   sessionId: string | null;
   tokens: TokenUsage;
   costUsd: number;
-  costSource: "provider" | "catalog" | "unknown";
+  costSource: "provider" | "catalog" | "subscription" | "free" | "local" | "unknown";
   costBasis: string | null;
 }
 
@@ -246,7 +246,7 @@ interface ReviewRunRow {
   tokens_cache_read: string | number;
   tokens_cache_write: string | number;
   cost_usd: string | number;
-  cost_source: "provider" | "catalog" | "unknown";
+  cost_source: "provider" | "catalog" | "subscription" | "free" | "local" | "unknown";
   cost_basis: string | null;
   created_at: Date | string;
 }

@@ -18,7 +18,7 @@ import type { FactoryDb, FactoryProfile, ProjectRef, ReviewUsage } from "./db.js
 import type { PlanStore, PlanTaskRecord, PlanRecord } from "./plan-db.js";
 import type { MamRuntime } from "./mam.js";
 import { isSensitiveTask, filesOutsideOwned, isSafeBranchName, matchesGlob, slugify, worktreeRoot } from "./paths.js";
-import { routeReviewMap, sameFamily } from "./routing.js";
+import { routeReviewMap, sameFamily, parseModelRef } from "./routing.js";
 import {
   budgetWarnings,
   calibrateReservePlan,
@@ -29,7 +29,16 @@ import {
   type ReservePlan,
   usageTotals,
 } from "./budget.js";
-import { activeMode, selectModel, type ModelSelection, type WorkMode } from "./model-selection.js";
+import {
+  activeMode,
+  fallbackModelsForRole,
+  freeCatalogModels,
+  isClaudeViaOpencode,
+  isQuotaError,
+  selectModel,
+  type ModelSelection,
+  type WorkMode,
+} from "./model-selection.js";
 import type { BudgetReservationResult } from "./mam-db.js";
 import { displayArgv, runArgv, tail } from "./exec.js";
 import { captureUsage, emptyUsage, type SessionUsageSnapshot, type UsageDeps } from "./usage.js";
@@ -56,10 +65,13 @@ function worktreePath(project: ProjectRef, plan: PlanRecord, task: PlanTaskRecor
   return join(worktreeRoot(project.name), `plan-${plan.id.slice(0, 8)}-${task.id.slice(0, 8)}`);
 }
 
-function parseModel(model: string): { providerID: string; id: string } {
-  const slash = model.indexOf("/");
-  if (slash <= 0) return { providerID: "opencode-go", id: model };
-  return { providerID: model.slice(0, slash), id: model.slice(slash + 1) };
+function sessionModel(model: string): { providerID: string; id: string; variant?: string } {
+  const parsed = parseModelRef(model);
+  return {
+    providerID: parsed.providerID,
+    id: parsed.modelID,
+    ...(parsed.variant ? { variant: parsed.variant } : {}),
+  };
 }
 
 function inside(root: string, candidate: string): boolean {
@@ -95,15 +107,16 @@ async function git(
   argv: readonly string[],
   cwd: string,
   timeout = 60_000,
+  action = "shell",
 ) {
   const command = displayArgv(argv);
   await deps.permission.assert({
     sessionID: String(context.sessionID),
     agent: context.agent,
     source: { type: "tool", messageID: String(context.messageID), id: String(context.id) },
-    action: "shell",
+    action,
     resources: [command],
-    save: [command],
+    save: action === "shell" ? [command] : [],
     metadata: { tool: "subtask" },
   });
   return runArgv(argv, cwd, timeout);
@@ -248,7 +261,7 @@ async function getWorktree(
     const argv = branchExists.exitCode === 0
       ? ["git", "worktree", "add", worktree, branch]
       : ["git", "worktree", "add", "-b", branch, worktree, base];
-    const added = await git(deps, context, argv, project.directory, 120_000);
+    const added = await git(deps, context, argv, project.directory, 120_000, "git.worktree");
     if (added.exitCode !== 0) {
       return { error: tail(added.stderr || added.stdout || "git worktree add falló", 800) };
     }
@@ -260,7 +273,7 @@ async function getWorktree(
     const argv = exists.exitCode === 0
       ? ["git", "switch", branch]
       : ["git", "switch", "-c", branch];
-    const switched = await git(deps, context, argv, worktree, 30_000);
+    const switched = await git(deps, context, argv, worktree, 30_000, "git.worktree");
     if (switched.exitCode !== 0) return { error: tail(switched.stderr || switched.stdout || "git switch falló", 500) };
   }
   return { worktree, branch };
@@ -284,6 +297,7 @@ async function runOne(
     selection = await selectModel({
       mam: deps.mam,
       projectId: project.projectId,
+      projectDirectory: project.directory,
       planId: plan.id,
       task,
       role: "implementer",
@@ -373,6 +387,8 @@ async function runOne(
       agentId: "implementer",
       providerId: selection.providerId,
       modelId: selection.modelId,
+      modelVariant: selection.variant,
+      pricingKind: selection.pricingKind,
       role: "implementer",
       taskId: taskRow.id,
       planId: plan.id,
@@ -424,6 +440,9 @@ async function runOne(
     }
     await deps.mam.store.finishExecution(executionId, {
       status,
+      providerId: selection.providerId,
+      modelVariant: selection.variant,
+      pricingKind: selection.pricingKind,
       tokensInput: usage.tokens.input,
       tokensOutput: usage.tokens.output,
       tokensReasoning: usage.tokens.reasoning,
@@ -524,7 +543,7 @@ async function runOne(
       parentID: String(context.sessionID),
       title: `Implementer · ${task.title}`.slice(0, 120),
       agent: "implementer",
-      model: parseModel(effectiveTask.model),
+      model: sessionModel(effectiveTask.model),
       location: { directory: worktree },
       permissions: implementerPermissions(worktree),
     });
@@ -533,8 +552,89 @@ async function runOne(
     await deps.planStore.updatePlanTask(plan.id, task.id, { sessionId: sessionID });
     await deps.planStore.updateSubtaskRun(run.id, { sessionId: sessionID });
     await deps.mam.store.setExecutionSession(executionId, sessionID);
-    await deps.runtime.session.prompt({ sessionID, text: prompt });
-    await waitWithTimeout(deps.runtime, sessionID, Math.max(1, timeoutMinutes) * 60_000);
+    try {
+      await deps.runtime.session.prompt({ sessionID, text: prompt });
+      await waitWithTimeout(deps.runtime, sessionID, Math.max(1, timeoutMinutes) * 60_000);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (isQuotaError(message)) {
+        const fallbackRefs = await implementerFallbackChain(deps.mam, selection, effectiveTask.model, task.difficulty);
+        const fallbackRef = fallbackRefs[0];
+        const canFallback = selection.policy.noSilentFallback !== true && Boolean(fallbackRef) && fallbackRef !== selection.model;
+        if (canFallback) {
+          const originalModel = selection.model;
+          try {
+            const fallbackSession = await deps.runtime.session.create({
+              parentID: String(context.sessionID),
+              title: `Implementer fallback · ${task.title}`.slice(0, 120),
+              agent: "implementer",
+              model: sessionModel(fallbackRef!),
+              location: { directory: worktree },
+              permissions: implementerPermissions(worktree),
+            });
+            const fallbackSessionID = String(fallbackSession.id ?? "");
+            if (!fallbackSessionID) throw new Error("No se pudo crear la sesión de fallback.");
+            await deps.mam.store.setExecutionModel(
+              executionId,
+              parseModelRef(fallbackRef!).providerID,
+              parseModelRef(fallbackRef!).modelID,
+              parseModelRef(fallbackRef!).variant,
+              "metered",
+              originalModel,
+            );
+            await deps.planStore.updatePlanTask(plan.id, task.id, {
+              sessionId: fallbackSessionID,
+              model: fallbackRef!,
+            });
+            await deps.planStore.updateSubtaskRun(run.id, { sessionId: fallbackSessionID });
+            await deps.mam.store.setExecutionSession(executionId, fallbackSessionID);
+            await deps.runtime.session.prompt({ sessionID: fallbackSessionID, text: prompt });
+            await waitWithTimeout(deps.runtime, fallbackSessionID, Math.max(1, timeoutMinutes) * 60_000);
+            sessionID = fallbackSessionID;
+            effectiveTask.model = fallbackRef!;
+            const parsed = parseModelRef(fallbackRef!);
+            selection.model = fallbackRef!;
+            selection.providerId = parsed.providerID;
+            selection.modelId = parsed.modelID;
+            selection.variant = parsed.variant;
+            selection.pricingKind = "metered";
+            if (taskRow) await deps.db.setTaskAuthorModel(project.projectId, taskRow.id, fallbackRef!);
+          } catch (fallbackError) {
+            const fallbackMessage = fallbackError instanceof Error ? fallbackError.message : String(fallbackError);
+            await closeExecution("quota_exhausted", emptyUsage(sessionID), `${message}; fallback ${fallbackRef} falló: ${fallbackMessage}`);
+            await deps.planStore.updatePlanTask(plan.id, task.id, {
+              status: "blocked",
+              lastError: fallbackMessage,
+              finishedAt: new Date().toISOString(),
+            }).catch(() => undefined);
+            return {
+              task_id: task.id,
+              status: "quota_exhausted",
+              error: message,
+              fallback_models: fallbackRefs,
+              fallback_error: fallbackMessage,
+              action_required: "esperar_cuota_o_verificar_fallback",
+            };
+          }
+        } else {
+          await closeExecution("quota_exhausted", emptyUsage(sessionID), message);
+          await deps.planStore.updatePlanTask(plan.id, task.id, {
+            status: "blocked",
+            lastError: message,
+            finishedAt: new Date().toISOString(),
+          }).catch(() => undefined);
+          return {
+            task_id: task.id,
+            status: "quota_exhausted",
+            error: message,
+            fallback_models: fallbackRefs,
+            action_required: "esperar_cuota_o_habilitar_fallback",
+          };
+        }
+      } else {
+        throw error;
+      }
+    }
     const messages = await deps.runtime.session.context({ sessionID });
     const summary = extractFinalText(messages);
     const snapshot = (await deps.usage.getSessionUsage(sessionID)) as SessionUsageSnapshot | null;
@@ -704,6 +804,41 @@ async function runOne(
   }
 }
 
+/**
+ * Cadena de fallback del implementer al agotarse la cuota. Los modelos Claude
+ * vía OpenCode solo cuentan con `policy.claudeFallbackVerified === true`; los
+ * free se descubren del catálogo; se excluye el proveedor agotado.
+ */
+async function implementerFallbackChain(
+  mam: MamRuntime,
+  selection: ModelSelection,
+  authorModel: string,
+  difficulty: string,
+): Promise<string[]> {
+  const policy = selection.policy;
+  const claudeVerified = policy.claudeFallbackVerified === true;
+  const exhausted = selection.providerId;
+  const usable = (ref: string) =>
+    ref !== selection.model &&
+    parseModelRef(ref).providerID !== exhausted &&
+    (claudeVerified || !isClaudeViaOpencode(ref));
+  const configured = (Array.isArray(policy.fallbackModels) ? policy.fallbackModels.map(String) : [])
+    .filter(Boolean)
+    .filter(usable);
+  if (configured.length > 0) return configured;
+  const freeModels = freeCatalogModels(await mam.store.listModels({ enabled: true }).catch(() => []));
+  return fallbackModelsForRole(
+    "implementer",
+    authorModel,
+    exhausted === "opencode-go" ? "go_quota" : "chatgpt_quota",
+    {
+      freeModels,
+      allowSubscription: difficulty === "hard" || policy.allowSubscriptionFallback === true,
+      claudeVerified,
+    },
+  ).filter(usable);
+}
+
 export function createSubtaskTools(deps: SubtaskToolsDeps): ToolDef[] {
   return [
     {
@@ -756,7 +891,7 @@ export function createSubtaskTools(deps: SubtaskToolsDeps): ToolDef[] {
         const mode = (
           typeof input.mode === "string" && ["auto", "manual", "hybrid"].includes(input.mode)
             ? input.mode
-            : await activeMode(deps.mam)
+            : await activeMode(deps.mam, project.projectId, project.directory)
         ) as WorkMode;
         const confirmed = input.confirmed === true;
         const timeout = typeof input.timeout_minutes === "number" ? Math.round(input.timeout_minutes) : 20;
@@ -870,7 +1005,7 @@ export function createSubtaskTools(deps: SubtaskToolsDeps): ToolDef[] {
         const mode = (
           typeof input.mode === "string" && ["auto", "manual", "hybrid"].includes(input.mode)
             ? input.mode
-            : await activeMode(deps.mam)
+            : await activeMode(deps.mam, project.projectId, project.directory)
         ) as WorkMode;
         const confirmed = input.confirmed === true;
         const implementerExecutions = await deps.mam.store.listExecutions({
@@ -912,6 +1047,9 @@ export function createSubtaskTools(deps: SubtaskToolsDeps): ToolDef[] {
           }
           await deps.mam.store.finishExecution(entry.executionId, {
             status,
+            providerId: entry.selection.providerId,
+            modelVariant: entry.selection.variant,
+            pricingKind: entry.selection.pricingKind,
             tokensInput: usage.tokens.input,
             tokensOutput: usage.tokens.output,
             tokensReasoning: usage.tokens.reasoning,
@@ -937,6 +1075,7 @@ export function createSubtaskTools(deps: SubtaskToolsDeps): ToolDef[] {
             selection = await selectModel({
               mam: deps.mam,
               projectId: project.projectId,
+              projectDirectory: project.directory,
               planId,
               task,
               role: role as "security" | "code" | "qa",
@@ -982,6 +1121,8 @@ export function createSubtaskTools(deps: SubtaskToolsDeps): ToolDef[] {
               agentId: agent,
               providerId: selection.providerId,
               modelId: selection.modelId,
+              modelVariant: selection.variant,
+              pricingKind: selection.pricingKind,
               role,
               taskId: task.taskId,
               planId,
@@ -1083,80 +1224,198 @@ export function createSubtaskTools(deps: SubtaskToolsDeps): ToolDef[] {
           .map((item) => `${String(item.gate)}: ${String(item.status)} — ${String(item.evidence ?? "")}`)
           .join("\n");
 
+        const runReview = async (entry: PlannedReview): Promise<Record<string, unknown>> => {
+          const session = await deps.runtime.session.create({
+            parentID: String(context.sessionID),
+            title: `${entry.role} · ${task.title}`.slice(0, 120),
+            agent: entry.agent,
+            model: sessionModel(entry.selection.model),
+            location: { directory: task.worktree },
+          });
+          const sessionID = String(session.id ?? "");
+          if (!sessionID) throw new Error(`No se pudo crear la sesión del revisor ${entry.role}.`);
+          await deps.mam.store.setExecutionSession(entry.executionId, sessionID);
+          const prompt = [
+            `Revisa la tarea "${task.title}" de la subtarea.`,
+            `task_id: ${task.taskId}`,
+            `gate_run_id: ${gateRunId}`,
+            `iteration: ${iteration}`,
+            `model: ${entry.selection.model}`,
+            `Criterio de aceptación: ${task.acceptanceCriteria}`,
+            `Worktree: ${task.worktree}`,
+            `Archivos asignados: ${task.filesOwned.join(", ")}`,
+            `Archivos cambiados (rutas absolutas): ${changed.split(/\r?\n/).filter(Boolean).map((file) => `${task.worktree}/${file}`).join(", ") || "(sin diff)"}`,
+            `Archivos cambiados: ${changed || "(sin diff)"}`,
+            `Gate: ${gate.summary ?? "sin resumen"}`,
+            gateDetails || "(sin evidencia de test/security)",
+            diffTruncated ? "Aviso: el diff se truncó a 60 KB; revisa los archivos grandes por separado." : "",
+            "Diff:",
+            "```diff",
+            diff || "(sin diff)",
+            "```",
+            `Eres el revisor ${entry.role}. No edites archivos. Usa exactamente el modelo ${entry.selection.model}. Al terminar, llama a review_submit con role="${entry.role}", model="${entry.selection.model}", verdict, findings, summary, task_id, gate_run_id e iteration.`,
+          ].join("\n");
+          await deps.runtime.session.prompt({ sessionID, text: prompt });
+          await waitWithTimeout(deps.runtime, sessionID, timeout);
+          const snapshot = await deps.usage.getSessionUsage(sessionID);
+          const price = snapshot
+            ? await deps.usage.getModelPrice(
+                snapshot.model || entry.selection.model,
+                snapshot.tokens.input + snapshot.tokens.cacheRead,
+              )
+            : null;
+          const usage = snapshot ? captureUsage(snapshot, price, sessionID) : emptyUsage(sessionID);
+          const totals = usageTotals(usage);
+          const planLimit =
+            entry.reservePlan.unit === "cost" ? entry.reservePlan.costUsd : entry.reservePlan.tokens;
+          const planUsed =
+            entry.reservePlan.unit === "cost" ? totals.costUsd : totals.weightedTokens;
+          const exceeded =
+            (entry.selection.tokenBudget !== null && totals.weightedTokens > entry.selection.tokenBudget) ||
+            (entry.selection.maxCostUsd !== null && totals.costUsd > entry.selection.maxCostUsd) ||
+            (planLimit > 0 && planUsed > planLimit);
+          await closeOne(
+            entry,
+            exceeded ? "budget_exceeded" : "done",
+            usage,
+            exceeded ? "Presupuesto excedido." : null,
+          );
+          return {
+            role: entry.role,
+            model: entry.selection.model,
+            session_id: sessionID,
+            usage,
+            budget_exceeded: exceeded,
+            token_budget: entry.selection.tokenBudget,
+            max_cost_usd: entry.selection.maxCostUsd,
+            reserve_plan: entry.reservePlan,
+            budget_warnings: entry.warnings,
+          };
+        };
+
+        // Un reintento como máximo por rol ante cuota agotada, con un modelo de
+        // otra familia que el autor. El intento fallido queda `quota_exhausted`
+        // en el execution log; el reintento reserva su propio presupuesto, así
+        // que no hay coste duplicado silencioso.
+        const freeForReviews = freeCatalogModels(await deps.mam.store.listModels({ enabled: true }).catch(() => []));
+        const runWithRetry = async (entry: PlannedReview): Promise<Record<string, unknown>> => {
+          try {
+            return await runReview(entry);
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            if (!isQuotaError(message) || entry.selection.policy.noSilentFallback === true) throw error;
+            const role = entry.role as "security" | "code" | "qa";
+            const claudeVerified = entry.selection.policy.claudeFallbackVerified === true;
+            const fallbackRef = fallbackModelsForRole(
+              role,
+              task.model,
+              entry.selection.providerId === "opencode-go" ? "go_quota" : "chatgpt_quota",
+              {
+                freeModels: freeForReviews,
+                allowSubscription: entry.selection.policy.allowSubscription === true,
+                claudeVerified,
+              },
+            ).find(
+              (ref) =>
+                ref !== entry.selection.model &&
+                parseModelRef(ref).providerID !== entry.selection.providerId &&
+                !sameFamily(task.model, ref),
+            );
+            if (!fallbackRef) throw error;
+            await closeOne(entry, "quota_exhausted", emptyUsage(null), `${message}; reintento único con ${fallbackRef}`);
+            const parsed = parseModelRef(fallbackRef);
+            const catalogEntry = (await deps.mam.store.listModels({ providerId: parsed.providerID }).catch(() => []))
+              .find((model) => model.modelId === parsed.modelID);
+            const selection = {
+              ...entry.selection,
+              model: fallbackRef,
+              providerId: parsed.providerID,
+              modelId: parsed.modelID,
+              variant: parsed.variant,
+              pricingKind: catalogEntry?.pricingKind ?? null,
+              reason: `fallback por cuota desde ${entry.selection.model}`,
+            };
+            const executionId = await deps.mam.store.startExecution({
+              projectId: project.projectId,
+              phase: task.phase,
+              parentExecutionId,
+              profileId: selection.profileId,
+              agentId: entry.agent,
+              providerId: selection.providerId,
+              modelId: selection.modelId,
+              modelVariant: selection.variant,
+              pricingKind: selection.pricingKind,
+              role: entry.role,
+              taskId: task.taskId,
+              planId,
+              mode,
+              selectionReason: selection.reason,
+              attempt: iteration,
+              toolVersions: toolVersions(deps.runtime),
+              gateRunId,
+              priceVersion: await deps.mam.store.priceVersion(),
+              metadata: {
+                review_role: entry.role,
+                iteration,
+                plan_task_id: taskId,
+                fallback_from: entry.selection.model,
+                fallback_retry: 1,
+                fallback_reason: message.slice(0, 300),
+              },
+            });
+            const retry: PlannedReview = {
+              ...entry,
+              selection,
+              executionId,
+              budgetReserved: false,
+              closed: false,
+              warnings: [],
+            };
+            planned.push(retry);
+            const reservation = await reserveExecution(deps.mam, {
+              executionId,
+              projectId: project.projectId,
+              planId,
+              phase: task.phase,
+              taskId: task.taskId,
+              tokens: retry.reservePlan.tokens,
+              costUsd: retry.reservePlan.costUsd,
+            });
+            if (!reservation.ok) {
+              await closeOne(retry, "budget_rejected", emptyUsage(null), "Sin presupuesto para el reintento por cuota.");
+              throw error;
+            }
+            retry.budgetReserved = true;
+            route[entry.role] = fallbackRef;
+            const out = await runReview(retry);
+            return { ...out, fallback_from: entry.selection.model, fallback_retry: 1 };
+          }
+        };
+
         let sessions: Array<Record<string, unknown>> = [];
         try {
-          sessions = await Promise.all(planned.map(async (entry) => {
-            const session = await deps.runtime.session.create({
-              parentID: String(context.sessionID),
-              title: `${entry.role} · ${task.title}`.slice(0, 120),
-              agent: entry.agent,
-              model: parseModel(entry.selection.model),
-              location: { directory: task.worktree },
-            });
-            const sessionID = String(session.id ?? "");
-            if (!sessionID) throw new Error(`No se pudo crear la sesión del revisor ${entry.role}.`);
-            await deps.mam.store.setExecutionSession(entry.executionId, sessionID);
-            const prompt = [
-              `Revisa la tarea "${task.title}" de la subtarea.`,
-              `task_id: ${task.taskId}`,
-              `gate_run_id: ${gateRunId}`,
-              `iteration: ${iteration}`,
-              `model: ${entry.selection.model}`,
-              `Criterio de aceptación: ${task.acceptanceCriteria}`,
-              `Worktree: ${task.worktree}`,
-              `Archivos asignados: ${task.filesOwned.join(", ")}`,
-              `Archivos cambiados (rutas absolutas): ${changed.split(/\r?\n/).filter(Boolean).map((file) => `${task.worktree}/${file}`).join(", ") || "(sin diff)"}`,
-              `Archivos cambiados: ${changed || "(sin diff)"}`,
-              `Gate: ${gate.summary ?? "sin resumen"}`,
-              gateDetails || "(sin evidencia de test/security)",
-              diffTruncated ? "Aviso: el diff se truncó a 60 KB; revisa los archivos grandes por separado." : "",
-              "Diff:",
-              "```diff",
-              diff || "(sin diff)",
-              "```",
-              `Eres el revisor ${entry.role}. No edites archivos. Usa exactamente el modelo ${entry.selection.model}. Al terminar, llama a review_submit con role="${entry.role}", model="${entry.selection.model}", verdict, findings, summary, task_id, gate_run_id e iteration.`,
-            ].join("\n");
-            await deps.runtime.session.prompt({ sessionID, text: prompt });
-            await waitWithTimeout(deps.runtime, sessionID, timeout);
-            const snapshot = await deps.usage.getSessionUsage(sessionID);
-            const price = snapshot
-              ? await deps.usage.getModelPrice(
-                  snapshot.model || entry.selection.model,
-                  snapshot.tokens.input + snapshot.tokens.cacheRead,
-                )
-              : null;
-            const usage = snapshot ? captureUsage(snapshot, price, sessionID) : emptyUsage(sessionID);
-            const totals = usageTotals(usage);
-            const planLimit =
-              entry.reservePlan.unit === "cost" ? entry.reservePlan.costUsd : entry.reservePlan.tokens;
-            const planUsed =
-              entry.reservePlan.unit === "cost" ? totals.costUsd : totals.weightedTokens;
-            const exceeded =
-              (entry.selection.tokenBudget !== null && totals.weightedTokens > entry.selection.tokenBudget) ||
-              (entry.selection.maxCostUsd !== null && totals.costUsd > entry.selection.maxCostUsd) ||
-              (planLimit > 0 && planUsed > planLimit);
-            await closeOne(
-              entry,
-              exceeded ? "budget_exceeded" : "done",
-              usage,
-              exceeded ? "Presupuesto excedido." : null,
-            );
-            return {
-              role: entry.role,
-              model: entry.selection.model,
-              session_id: sessionID,
-              usage,
-              budget_exceeded: exceeded,
-              token_budget: entry.selection.tokenBudget,
-              max_cost_usd: entry.selection.maxCostUsd,
-              reserve_plan: entry.reservePlan,
-              budget_warnings: entry.warnings,
-            };
-          }));
+          sessions = await Promise.all(planned.map(runWithRetry));
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
+          const quota = isQuotaError(message);
           for (const entry of planned) {
-            await closeOne(entry, "failed", emptyUsage(null), message);
+            await closeOne(entry, quota ? "quota_exhausted" : "failed", emptyUsage(null), message);
+          }
+          if (quota) {
+            const fallbacks = planned
+              .map(
+                (entry) =>
+                  `${entry.role}=${fallbackModelsForRole(
+                    entry.role as "security" | "code" | "qa",
+                    task.model,
+                    "go_quota",
+                    { freeModels: freeForReviews },
+                  )
+                    .slice(0, 3)
+                    .join("|")}`,
+              )
+              .join(", ");
+            return fail(`Cuota agotada durante la revisión: ${message}. Se intentó como máximo un reintento por rol; alternativas restantes: ${fallbacks || "ninguna"}.`);
           }
           return fail(message);
         }

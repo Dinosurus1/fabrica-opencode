@@ -8,7 +8,7 @@
 
 import type { FactoryDb, ProjectRef } from "./db.js";
 import type { PlanStore } from "./plan-db.js";
-import { MODELS, routeReview } from "./routing.js";
+import { MODELS, parseModelRef, routeReview } from "./routing.js";
 import { findingFingerprint, normalizeSeverity, summarizeFindings, type ReviewSeverity } from "./review-severity.js";
 import { captureUsage, emptyUsage, type SessionUsageSnapshot, type UsageDeps } from "./usage.js";
 import { fail, ok, type ToolDef } from "./types.js";
@@ -23,10 +23,13 @@ export interface PlanReviewToolsDeps {
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-function parseModel(model: string): { providerID: string; id: string } {
-  const slash = model.indexOf("/");
-  if (slash <= 0) return { providerID: "opencode-go", id: model };
-  return { providerID: model.slice(0, slash), id: model.slice(slash + 1) };
+function sessionModel(model: string): { providerID: string; id: string; variant?: string } {
+  const parsed = parseModelRef(model);
+  return {
+    providerID: parsed.providerID,
+    id: parsed.modelID,
+    ...(parsed.variant ? { variant: parsed.variant } : {}),
+  };
 }
 
 function extractFinalText(messages: unknown): string {
@@ -187,7 +190,7 @@ export function createPlanReviewTools(deps: PlanReviewToolsDeps): ToolDef[] {
             ? plan.metadata.orchestrator_model
             : MODELS.orchestrator;
         const reviewerModel = routeReview(orchestratorModel, "plan");
-        const model = parseModel(reviewerModel);
+        const model = sessionModel(reviewerModel);
         const requestedTimeout = Number(input.timeout_minutes ?? 12);
         const timeoutMinutes = Number.isFinite(requestedTimeout)
           ? Math.max(1, Math.min(30, Math.round(requestedTimeout)))

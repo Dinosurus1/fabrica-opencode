@@ -54,6 +54,13 @@ export interface RunCommandOptions {
   maxCaptureBytes?: number;
   /** Cancela el proceso (SIGKILL al grupo) y resuelve con `cancelled: true`. */
   signal?: AbortSignal;
+  /** Entorno del hijo; por defecto hereda `process.env`. */
+  env?: NodeJS.ProcessEnv;
+  /**
+   * `ignore` cierra stdin del hijo. Necesario para CLIs que leen stdin si no es
+   * TTY (p. ej., `codex exec` espera EOF: «Reading additional input from stdin»).
+   */
+  stdin?: "pipe" | "ignore";
 }
 
 export type RunArgvOptions = RunCommandOptions;
@@ -207,13 +214,15 @@ function spawnPlan(
         ? spawn(plan.file, {
             cwd,
             shell: true,
-            env: process.env,
+            env: options.env ?? process.env,
+            stdio: [options.stdin ?? "pipe", "pipe", "pipe"],
             detached: process.platform !== "win32",
           })
         : spawn(plan.file, plan.args, {
             cwd,
             shell: false,
-            env: process.env,
+            env: options.env ?? process.env,
+            stdio: [options.stdin ?? "pipe", "pipe", "pipe"],
             detached: process.platform !== "win32",
           });
     } catch (error) {

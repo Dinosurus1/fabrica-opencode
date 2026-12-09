@@ -128,6 +128,7 @@ export interface CatalogModel {
   costOutput: number | null;
   costCacheRead: number | null;
   costCacheWrite: number | null;
+  pricingKind?: "metered" | "free" | "subscription" | "local" | "unknown";
   capabilities: { tools?: boolean; input?: string[]; output?: string[]; [key: string]: unknown };
   variants: unknown[];
   authorized: boolean;
@@ -429,6 +430,19 @@ export interface AgentSelection {
   updatedAt: string;
 }
 
+export interface QuotaWindow {
+  providerId: string;
+  windowKind: "5h" | "week" | "month";
+  windowStart: string;
+  windowEnd: string;
+  estimatedUsedWeighted: number;
+  observed429: number;
+  limitEstimate: number | null;
+  reservePct: number | null;
+  metadata: Record<string, unknown>;
+  updatedAt: string;
+}
+
 export interface ExecutionRecord {
   id: string;
   projectId: string | null;
@@ -439,6 +453,8 @@ export interface ExecutionRecord {
   agentId: string | null;
   providerId: string | null;
   modelId: string | null;
+  modelVariant: string | null;
+  pricingKind: "metered" | "free" | "subscription" | "local" | "unknown" | null;
   role: string | null;
   taskId: string | null;
   planId: string | null;
@@ -462,6 +478,9 @@ export interface ExecutionRecord {
   error: string | null;
   gateRunId: string | null;
   priceVersion: string | null;
+  fallbackFrom: string | null;
+  quotaEstimate: Record<string, unknown> | null;
+  approvalId: string | null;
   toolVersions: Record<string, unknown>;
   metadata: Record<string, unknown>;
   startedAt: string;

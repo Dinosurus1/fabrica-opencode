@@ -22,10 +22,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { createFactoryDb, type QueryFn } from "../../tools/factory/db.js";
 import { createFactoryTools } from "../../tools/factory/index.js";
 import {
-  applyProfileFromStore,
   createMamRuntime,
   seedBuiltinProfiles,
-  validateProfileInput,
 } from "../../tools/factory/mam.js";
 import { createMamStore } from "../../tools/factory/mam-db.js";
 import { createPlanStore } from "../../tools/factory/plan-db.js";
@@ -35,7 +33,7 @@ import { createFactoryRpcHandlers } from "./rpc-handlers.js";
 import { redact } from "../../tools/factory/exec.js";
 import type { ModelPrice, SessionUsageSnapshot } from "../../tools/factory/usage.js";
 
-const DEFAULT_DATABASE_URL = "postgres://opencode@127.0.0.1:5433/opencode_memory";
+const DEFAULT_DATABASE_URL = "postgres://opencode@127.0.0.1:5433/opencode_memory_dev";
 
 export default Plugin.define({
   id: "opencode.factory",
@@ -127,6 +125,7 @@ export default Plugin.define({
         const rawCache = (rawTokens.cache ?? {}) as Record<string, unknown>;
         const rawModel = (session.model ?? null) as Record<string, unknown> | null;
         let model = rawModel ? `${String(rawModel.providerID ?? "")}/${String(rawModel.id ?? "")}`.replace(/^\/|\/$/g, "") : "";
+        let variant = rawModel?.variant ? String(rawModel.variant) : null;
 
         // Algunas sesiones del orquestador no tienen `model` persistido; el
         // último mensaje del asistente sí lo lleva. Solo se consulta si falta.
@@ -139,6 +138,7 @@ export default Plugin.define({
               const messageModel = message.model as Record<string, unknown> | undefined;
               if (messageModel?.providerID && messageModel?.id) {
                 model = `${String(messageModel.providerID)}/${String(messageModel.id)}`;
+                variant = messageModel.variant ? String(messageModel.variant) : null;
                 break;
               }
             }
@@ -150,6 +150,7 @@ export default Plugin.define({
         return {
           sessionId: sessionID,
           model,
+          variant,
           tokens: {
             input: Number(rawTokens.input ?? 0),
             output: Number(rawTokens.output ?? 0),
@@ -193,7 +194,34 @@ export default Plugin.define({
             : undefined);
         if (!found) return null;
         const costs = Array.isArray(found.cost) ? (found.cost as Array<Record<string, unknown>>) : [];
-        if (costs.length === 0) return null;
+        const pricingKind: ModelPrice["pricingKind"] =
+          costs.length === 0
+            ? providerID === "openai"
+              ? "subscription"
+              : providerID === "ollama"
+                ? "local"
+                : "unknown"
+            : (() => {
+                const base = (costs.find((entry) => !entry.tier) ?? costs[0] ?? {}) as Record<string, unknown>;
+                const cache = (base.cache ?? {}) as Record<string, unknown>;
+                const values = [base.input, base.output, cache.read, cache.write].map((value) =>
+                  typeof value === "number" ? value : 0,
+                );
+                return values.every((value) => value === 0) ? "free" : "metered";
+              })();
+        if (costs.length === 0) {
+          if (pricingKind === "subscription") {
+            return {
+              input: 0,
+              output: 0,
+              cacheRead: 0,
+              cacheWrite: 0,
+              basis: "suscripción sin precio; cuota estimada, no oficial",
+              pricingKind,
+            };
+          }
+          return null;
+        }
 
         const readEntry = (entry: Record<string, unknown>) => {
           const cache = (entry.cache ?? {}) as Record<string, unknown>;
@@ -214,7 +242,7 @@ export default Plugin.define({
             basis = `catálogo, tramo contexto > ${Number(tier.size)} tokens`;
           }
         }
-        return { ...readEntry(chosen), basis };
+        return { ...readEntry(chosen), basis, pricingKind };
       } catch {
         return null;
       }
@@ -258,9 +286,10 @@ export default Plugin.define({
       }) as never,
     );
 
-    // Restaura el perfil aplicado tras un reload o reinicio del plugin. La
-    // asignación de modelos vive en memoria; el ID aplicado se persiste por
-    // location para que el estado sobreviva al ciclo de vida del plugin.
+    // Restaura el perfil aplicado. Los agentes personalizados de `agents/*.md`
+    // se cargan después de `setup`, así que hay que esperar a que existan antes
+    // de registrar la transformación: si se registra antes, solo ve los agentes
+    // nativos y OpenCode no la vuelve a ejecutar al añadir los demás.
     void (async () => {
       try {
         const seeded = await seedBuiltinProfiles(mamStore);
@@ -280,38 +309,69 @@ export default Plugin.define({
           redact(error instanceof Error ? error.message : String(error)),
         );
       }
+    })();
+
+    // La selección efectiva se resuelve por sesión/proyecto en cada prompt.
+    // No se registra un transform global: aplicar un perfil ya no cambia los
+    // agentes de otros proyectos del mismo servidor.
+    const sessionHook = await ctx.session.hook("prompt", async (input: any) => {
       try {
-        const appliedId = await mamStore.getAppliedProfile(ctx.location.directory);
-        if (!appliedId) return;
-        const profile = await mamStore.getProfile(appliedId);
-        if (!profile) {
-          log(`perfil aplicado ${appliedId} ya no existe; se ignora`);
-          return;
+        const session = (await ctx.session.get({ sessionID: input.sessionID })) as Record<string, unknown>;
+        const project = await resolveProject(String(input.sessionID));
+        const application = await mamStore.getActiveProfileApplication(project.projectId);
+        let profileId = application?.profileId ?? null;
+        if (!profileId && project.directory === ctx.location.directory) {
+          profileId = await mamStore.getAppliedProfile(ctx.location.directory);
         }
-        const issues = await validateProfileInput(mamStore, {
-          id: profile.id,
-          name: profile.name,
-          description: profile.description,
-          mode: profile.mode,
-          isDefault: profile.isDefault,
-          policy: profile.policy,
-          assignments: profile.assignments,
+        if (!profileId) return;
+        const profile = await mamStore.getProfile(profileId);
+        if (!profile) return;
+        const agentId = String(session.agent ?? "");
+        const assignment =
+          profile.assignments.find((item) => item.agentId === agentId) ??
+          profile.assignments.find((item) => item.agentId === "factory");
+        if (!assignment) return;
+        const current = (session.model ?? {}) as Record<string, unknown>;
+        const same =
+          String(current.providerID ?? "") === assignment.providerId &&
+          String(current.id ?? "") === assignment.modelId &&
+          (current.variant ? String(current.variant) : null) === (assignment.variant ?? null);
+        if (same) return;
+        await ctx.session.switchModel({
+          sessionID: String(input.sessionID),
+          model: {
+            providerID: assignment.providerId,
+            id: assignment.modelId,
+            ...(assignment.variant ? { variant: assignment.variant } : {}),
+          },
         });
-        if (issues.some((issue) => issue.severity === "error")) {
-          log(`perfil aplicado ${profile.name} no es válido; se ignora hasta corregirlo`);
-          return;
-        }
-        await applyProfileFromStore(mam, profile);
-        log(`perfil aplicado restaurado: ${profile.name}`);
       } catch (error) {
         log(
-          "no se pudo restaurar el perfil aplicado:",
+          "no se pudo aplicar el modelo del proyecto:",
           redact(error instanceof Error ? error.message : String(error)),
         );
       }
-    })();
+    });
+
+    const httpHook = await ctx.session.hook("http.response", async (input: any) => {
+      try {
+        const headers = input.response?.headers;
+        const allowance = headers?.get?.("opencode.allowance");
+        if (!allowance) return;
+        const providerId = String(input.model?.providerID ?? "");
+        if (!providerId) return;
+        await mamStore.recordObservedAllowance(providerId, String(allowance), {
+          model_id: input.model?.id ?? null,
+          kind: input.kind ?? null,
+        });
+      } catch {
+        // La observación de allowance no debe romper la sesión.
+      }
+    });
 
     return async () => {
+      await sessionHook.dispose().catch(() => undefined);
+      await httpHook.dispose().catch(() => undefined);
       await memory.close().catch(() => undefined);
       await pool.end().catch(() => {});
     };

@@ -62,7 +62,7 @@ export function createFactoryTools(deps: FactoryToolDeps): ToolDef[] {
     }),
     ...createChecksTools(deps),
     ...createSecurityTools(deps),
-    ...createMamTools({ mam: deps.mam }),
+    ...createMamTools({ mam: deps.mam, resolveProject: deps.resolveProject, permission: deps.permission }),
     ...createMemoryTools({
       query: deps.query,
       mam: deps.mam,

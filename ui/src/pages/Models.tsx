@@ -337,16 +337,29 @@ export function ModelsPage() {
   });
 
   const apply = useMutation({
-    mutationFn: () =>
-      rpc<{ applied: boolean; warnings?: string[]; session_updated?: boolean }>("profiles.apply", {
-        id: selectedProfileId,
-        confirmed: true,
-      }, directory),
+    mutationFn: async () => {
+      const approval = await rpc<{
+        approved: boolean;
+        approval_id?: string;
+        issues?: Array<{ message: string }>;
+      }>("profiles.approval_request", { profile_id: selectedProfileId }, directory);
+      if (!approval.approved || !approval.approval_id) {
+        throw new Error(
+          approval.issues?.map((issue) => issue.message).join(" · ") ??
+            "La aprobación del perfil no fue concedida.",
+        );
+      }
+      return rpc<{ applied: boolean; warnings?: string[]; session_updated?: boolean; project_id?: string }>(
+        "profiles.apply",
+        { id: selectedProfileId, confirmed: true, approval_id: approval.approval_id },
+        directory,
+      );
+    },
     onSuccess: async (result) => {
       setConfirmApply(false);
       setNotice(
         result.applied
-          ? `Perfil aplicado a los agentes.${result.warnings?.length ? ` Avisos: ${result.warnings.join(" · ")}` : ""}`
+          ? `Perfil aplicado al proyecto${result.project_id ? ` ${result.project_id}` : ""}.${result.warnings?.length ? ` Avisos: ${result.warnings.join(" · ")}` : ""}`
           : "El perfil no se aplicó.",
       );
       await Promise.all([
@@ -927,7 +940,17 @@ export function ModelsPage() {
                         {model.contextLimit ? formatCompact(model.contextLimit) : "—"}
                       </td>
                       <td className="px-3 py-2 text-[11px] text-muted">
-                        {formatUsd(model.costInput)} / {formatUsd(model.costOutput)}
+                        {model.pricingKind === "subscription" ? (
+                          <Badge tone="warning">suscripción · sin precio</Badge>
+                        ) : model.pricingKind === "free" ? (
+                          <Badge tone="success">gratis</Badge>
+                        ) : model.pricingKind === "local" ? (
+                          <span className="text-faint">local · sin coste de proveedor</span>
+                        ) : (
+                          <>
+                            {formatUsd(model.costInput)} / {formatUsd(model.costOutput)}
+                          </>
+                        )}
                       </td>
                       <td className="px-3 py-2">
                         <Badge tone={model.capabilities.tools ? "success" : "danger"}>

@@ -1,0 +1,104 @@
+{
+  "description": "Referencia para scripts/restore-check.sh. Conteos de la copia verificada de opencode_memory (dump 2026-11-16 20:06), según docs/factory-brain/estado-preparacion.md §2.",
+  "source_dump": "opencode_memory-20261116-200628.dump",
+  "source_sha256": "e8be16d121936de86c3e849f7bbc95e25468e4ce5247c9ed978f9ba3e162a481",
+  "tables_count": 23,
+  "memories_total": 471,
+  "memories_active": 180,
+  "active_definition": "memories.deleted_at IS NULL",
+  "note": "Solo se validan 23 tablas, 471 memorias totales y 180 activas; no se validan nombres ni conteos por tabla. Por eso table_names y table_counts van vacíos.",
+  "table_names": [],
+  "table_counts": {},
+  "verification": {
+    "date": "2026-11-17",
+    "commit": "e904b60393776c7055eb42115f31ce2a28bc8497 (último commit de código del bloque de evidencia; el commit de revisión lo registra el gate)",
+    "bash_n": "ok",
+    "json_valid": "ok",
+    "git_modes": "100755 scripts/backup-db.sh y scripts/restore-check.sh",
+    "qualified_memories": "consultas a public.memories; no dependen del search_path",
+    "superuser_guard": "sin FACTORY_ALLOW_SUPERUSER=1 rc=1; con opt-in restore OK",
+    "sha256_required": "dump sin .sha256 rc=1; se exige verificación o FACTORY_ALLOW_UNVERIFIED_DUMP=1",
+    "signal_test": "SIGTERM con pausa: rc=130 y base temporal eliminada; 0 bases fabrica_restore_check_*",
+    "security_gate": "gate final sin la compuerta de escaneo para no mezclar un fail no bloqueante; la compuerta se ejecuta aparte con run_gates; baseline de Fase 0 aprobada con deuda preexistente; el conteo exacto queda en el gate registrado",
+    "evidence_log": "scripts/fixtures/t0-1-evidence.txt",
+    "security_hardening": {
+      "destination_mode_guard": "rechaza destinos con bit de escritura de grupo u otros",
+      "private_temp_dirs": "backup y restore usan mktemp -d con 700; pg_dump/pg_restore escriben dentro del directorio privado",
+      "post_publish_check": "dump, .sha256 y manifiesto deben ser archivos regulares y no symlinks",
+      "tmpdir_guard": "rechaza TMPDIR escribible por grupo u otros sin sticky bit; acepta /tmp sticky y un TMPDIR privado 700",
+      "tests": "reejecutado sobre e904b60; carrera de creacion y restore de control sobre 728f919; TMPDIR sobre 914d593: restore de referencia 23/471/180; backup de dev 23/492/201 con manifiesto igual a los conteos y dump 600; restore del dump nuevo 23/492/201; destino 777 rechazado rc=1 con 0 residuos; dump vacio rc=1; opencode_memory rechazada rc=1 con 0 residuos; fallos de mv 1/2/3 rc=1 con 0 residuos; dos backups concurrentes con 6 archivos y 0 dirs parciales; SIGTERM en restore rc=130 con 0 bases temporales; bash -n y JSON OK; modos 100755; sin DSN en salidas; SIGTERM tras CREATE DATABASE y antes de CREATED: rc=130 y 0 bases temporales; TMPDIR 777 sin sticky rechazado rc=1; TMPDIR privado 700 aceptado; TMPDIR por defecto /tmp (1777 sticky) reejecutado en el restore de referencia rc=0"
+    },
+    "restore_reference": {
+      "status": "ok",
+      "tables": 23,
+      "memories_total": 471,
+      "memories_active": 180,
+      "temp_db_removed": true
+    },
+    "backup_dev": {
+      "status": "ok",
+      "tables": 23,
+      "memories_total": 492,
+      "memories_active": 201,
+      "dump_mode": "600",
+      "manifest_matches_sql_counts": true
+    },
+    "restore_new_dev_dump": {
+      "status": "ok",
+      "tables": 23,
+      "memories_total": 492,
+      "memories_active": 201,
+      "temp_db_removed": true
+    },
+    "empty_dump": { "exit": 1 },
+    "real_source_rejected": { "exit": 1 },
+    "injected_mv_failures": [1, 2, 3],
+    "residual_files_after_failures": 0,
+    "dsn_leak": "none",
+    "logs": {
+      "restore_reference": "OK tablas public 23; OK memorias totales 471; OK memorias activas 180; base temporal eliminada",
+      "backup_dev": "OK base=opencode_memory_dev; tablas=23; memorias_total=492; memorias_activas=201; dump 600; manifiesto coincide con los conteos",
+      "restore_new_dev_dump": "OK tablas 23; OK memorias totales 492; OK memorias activas 201; base temporal eliminada",
+      "empty_dump": "restore-check: el dump está vacío; rc=1",
+      "real_source": "backup-db: origen rechazado: opencode_memory es la base real; rc=1; parciales eliminados",
+      "injected_mv_failures": "fallo 1/2/3: rc=1; 0 archivos restantes en el destino",
+      "dsn_grep": "sin coincidencias de postgres:// o PASSWORD en salidas y destino",
+      "security_gate": "gate final sin la compuerta de escaneo para no mezclar un fail no bloqueante; la compuerta se ejecuta aparte con run_gates; baseline de Fase 0 aprobada con deuda preexistente; el conteo exacto queda en el gate registrado"
+    },
+    "local_changes": {
+      "base": "4a618a66444ff6265aee03e7e3af54c38dd72f8f",
+      "evidence_head": "914d5934a27f16f95df8b561ab5be8654704dc94",
+      "branch": "factory/22a985-t0-1-scripts-de-backup-y-restauracion-verificada",
+      "commits": [
+        "a0dd749c46b1597739ba50a2a8228fa5dd83fa1b",
+        "bacd435f79b10b7c81600cfe838848c4bfd2cab7",
+        "afe9b8e17919195f1bbaa904e3f78787452c29f9",
+        "dcf1e621c4b623f800da1c05ca0cdb6523ba5923",
+        "0355ec234dd2ba6776f545751cb05e33f6ea4094",
+        "ec2c3fcae56ddfd4ec95307fbb0fd2b1d33c2be1",
+        "6df0ce3e2715b74eefc9764a113655dc3ecbec54",
+        "fa33b953034c2d8f3be810994b33ff01e4d34975",
+        "e84f29aca94f2b02637bd2d870257f03425b2279",
+        "b9194da129ba4b9008d46247158e46252ed25281",
+        "e904b60393776c7055eb42115f31ce2a28bc8497",
+        "a5621fed776f6bf68579383dd335de295112979a",
+        "728f9198dee3ee5ecb9d6dca7dfeab4bfab269fd",
+        "3b7814dce895d381f544f80006ef97beb9824b06",
+        "914d5934a27f16f95df8b561ab5be8654704dc94"
+      ],
+      "working_tree": {
+        "command": "git -C <worktree> status --porcelain=v1",
+        "result": "(vacío)",
+        "diff_command": "git -C <worktree> diff --exit-code",
+        "diff_exit": 0
+      },
+      "branch_files": [
+        "scripts/backup-db.sh",
+        "scripts/fixtures/memory-expected.json",
+        "scripts/fixtures/t0-1-evidence.txt",
+        "scripts/restore-check.sh"
+      ],
+      "note": "El trabajo acumulado de la tarea son la cadena de commits y estos 4 archivos (3 de código/fixture y el log de evidencia). El commit de revisión añade este bloque y el log; el gate registra su SHA. Para el diffstat exacto, ejecuta git diff --stat main...HEAD en el worktree."
+    }
+  }
+}

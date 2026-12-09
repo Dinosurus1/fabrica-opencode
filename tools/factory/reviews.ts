@@ -43,7 +43,9 @@ async function captureSessionUsage(
   const price = current.costUsd > 0 ? null : await deps.getModelPrice(priceModel, contextTokens);
   return {
     usage: captureUsage(current, price, sessionID),
-    model: declaredModel || current.model || "desconocido",
+    model: current.model
+      ? `${current.model}${current.variant ? `#${current.variant}` : ""}`
+      : declaredModel || "desconocido",
   };
 }
 
@@ -365,7 +367,7 @@ export function createReviewTools(deps: ReviewToolsDeps): ToolDef[] {
           projectId: project.projectId,
           taskId,
           role,
-          model,
+          model: captured.model,
           verdict,
           findings,
           openBlocking,

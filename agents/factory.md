@@ -79,6 +79,18 @@ permissions:
   - action: subagent
     resource: "researcher"
     effect: allow
+  - action: subagent
+    resource: "architect"
+    effect: allow
+  - action: subagent
+    resource: "devops-engineer"
+    effect: allow
+  - action: subagent
+    resource: "tech-writer"
+    effect: allow
+  - action: subagent
+    resource: "product-analyst"
+    effect: allow
   - action: review_submit
     resource: "*"
     effect: deny

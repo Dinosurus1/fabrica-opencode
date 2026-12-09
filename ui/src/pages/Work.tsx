@@ -18,7 +18,7 @@ import {
 } from "../components/ui";
 import { cn, formatCompact, formatDate, formatUsd, percent, statusClass } from "../lib/format";
 import { rpc } from "../lib/rpc";
-import type { BudgetRecord, ExecutionRecord, WorkGate, WorkOverview, WorkPlan, WorkReview, WorkTask } from "../lib/types";
+import type { BudgetRecord, ExecutionRecord, QuotaWindow, WorkGate, WorkOverview, WorkPlan, WorkReview, WorkTask } from "../lib/types";
 
 type WorkTab = "tasks" | "plans" | "gates" | "reviews" | "runs";
 
@@ -76,6 +76,16 @@ export function WorkPage() {
     queryKey: ["factory", "budgets", projectId],
     queryFn: () =>
       rpc<{ count: number; budgets: BudgetRecord[] }>("budgets.list", { project_id: projectId }, directory),
+    enabled: Boolean(projectId),
+  });
+  const quota = useQuery({
+    queryKey: ["factory", "quota", projectId],
+    queryFn: () =>
+      rpc<{ windows: QuotaWindow[]; disclaimer: string }>(
+        "quota.status",
+        { provider_id: "openai", limit: 20 },
+        directory,
+      ),
     enabled: Boolean(projectId),
   });
 
@@ -214,6 +224,37 @@ export function WorkPage() {
           </Button>
           {budgetNotice ? <span className="text-[11px] text-muted">{budgetNotice}</span> : null}
         </div>
+      </Section>
+
+      <Section
+        title="Cuota estimada de suscripción"
+        description="Tokens ponderados observados por ventana. No es un saldo oficial de ChatGPT ni de Go; los límites quedan sin configurar hasta calibrarlos."
+      >
+        <div className="grid gap-3 p-4 md:grid-cols-3">
+          {(quota.data?.windows ?? []).map((window) => (
+            <div key={`${window.providerId}-${window.windowKind}-${window.windowStart}`} className="rounded-lg border border-line-soft bg-carbon-950/50 px-3 py-2">
+              <div className="flex items-center justify-between text-[10px] uppercase tracking-[0.08em] text-faint">
+                <span>{window.providerId} · {window.windowKind}</span>
+                <span>{window.observed429} × 429</span>
+              </div>
+              <div className="mt-1 text-sm text-ink">
+                {formatCompact(window.estimatedUsedWeighted)} tok pond.
+              </div>
+              <div className="text-[10px] text-faint">
+                {window.limitEstimate === null
+                  ? "límite no calibrado"
+                  : `${formatCompact(window.limitEstimate)} estimado`}
+                {window.reservePct !== null ? ` · reserva ${window.reservePct}%` : ""}
+              </div>
+            </div>
+          ))}
+          {(quota.data?.windows.length ?? 0) === 0 ? (
+            <div className="text-[11px] text-muted">Sin consumo de suscripción registrado todavía.</div>
+          ) : null}
+        </div>
+        {quota.data?.disclaimer ? (
+          <div className="border-t border-line-soft px-4 py-2 text-[10px] text-faint">{quota.data.disclaimer}</div>
+        ) : null}
       </Section>
 
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -385,7 +426,7 @@ export function WorkPage() {
                       <td className="px-4 py-2.5 text-[11px] text-muted">{execution.role ?? "—"}</td>
                       <td className="px-4 py-2.5 font-mono text-[10px] text-muted">
                         {execution.providerId && execution.modelId
-                          ? `${execution.providerId}/${execution.modelId}`
+                          ? `${execution.providerId}/${execution.modelId}${execution.modelVariant ? `#${execution.modelVariant}` : ""}`
                           : "—"}
                       </td>
                       <td className="px-4 py-2.5"><StatusBadge value={execution.status ?? "—"} /></td>
@@ -411,12 +452,32 @@ export function WorkPage() {
                             : "—"}
                         </div>
                       </td>
-                      <td className="px-4 py-2.5 text-[11px] text-muted">{formatUsd(execution.costUsd)}</td>
+                      <td className="px-4 py-2.5 text-[11px] text-muted">
+                        {execution.pricingKind === "subscription" ? (
+                          <div>
+                            <div>suscripción</div>
+                            <div className="text-faint">sin USD · cuota estimada</div>
+                          </div>
+                        ) : execution.pricingKind === "free" ? (
+                          <div>
+                            <div>gratis</div>
+                            <div className="text-faint">{execution.costSource ?? "catálogo"}</div>
+                          </div>
+                        ) : (
+                          <div>
+                            <div>{formatUsd(execution.costUsd)}</div>
+                            <div className="text-faint">{execution.costSource ?? "—"}</div>
+                          </div>
+                        )}
+                      </td>
                       <td className="px-4 py-2.5 text-[11px] text-muted">
                         {duration(execution.startedAt, execution.finishedAt)}
                       </td>
                       <td className="max-w-[320px] px-4 py-2.5 text-[11px] text-muted">
-                        <span className="line-clamp-2">{execution.error ?? execution.selectionReason ?? "—"}</span>
+                        <span className="line-clamp-2">
+                          {execution.fallbackFrom ? `fallback desde ${execution.fallbackFrom}; ` : ""}
+                          {execution.error ?? execution.selectionReason ?? "—"}
+                        </span>
                       </td>
                     </tr>
                   ))}

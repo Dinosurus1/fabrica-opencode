@@ -11,6 +11,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { QueryFn } from "../../tools/factory/db.js";
+import { resolveStartupOptions } from "./memory-config-guard.js";
 
 export interface MemoryBridge {
   prepare(): Promise<void>;
@@ -25,17 +26,20 @@ export function createMemoryBridge(pluginDirectory: string, query: QueryFn): Mem
   async function loadStore() {
     if (!storePromise) {
       storePromise = (async () => {
-        const modulePath = join(pluginDirectory, "..", "opencode-memory", "memory.ts");
-        const module = await import(pathToFileURL(modulePath).href);
-        let fileOptions: Record<string, unknown> = {};
+        let fileOptions: Record<string, unknown> | null = null;
         try {
           fileOptions = JSON.parse(
             readFileSync(join(pluginDirectory, "..", "opencode-memory", "config.json"), "utf8"),
           ) as Record<string, unknown>;
         } catch {
-          // config.json es opcional; se usan los valores por defecto.
+          // Sin config.json la guarda decide (no hay base por defecto).
         }
-        const config = module.readConfig(fileOptions);
+        // Misma guarda que el plugin de memoria, antes de abrir ninguna conexión.
+        const startup = resolveStartupOptions(fileOptions, null);
+        if (!startup.ok) throw new Error(`Memoria no disponible: ${startup.reason}`);
+        const modulePath = join(pluginDirectory, "..", "opencode-memory", "memory.ts");
+        const module = await import(pathToFileURL(modulePath).href);
+        const config = module.readConfig(startup.options);
         const store = new module.MemoryStore(config);
         await store.init();
         return store;

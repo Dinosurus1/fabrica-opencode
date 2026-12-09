@@ -1,17 +1,94 @@
 # fabrica-opencode
 
-Configuración global de **OpenCode V2** para convertir un repositorio en una
-fábrica de software: onboarding, tareas verificables, compuertas deterministas,
-revisores LLM, control de cierre y memoria persistente. Incluye un **modo por
-fases** para planificar proyectos existentes, repartir tareas en subagentes
-paralelos con worktrees y verificarlas antes de integrarlas.
+Una fábrica de software para agentes de IA. Varios agentes —**OpenCode,
+Claude Code, Codex y Gemini en Antigravity**— trabajan sobre el mismo proyecto
+con una cola compartida, compuertas deterministas, revisión cruzada entre
+familias de modelos y relevo entre agentes sin perder el hilo.
 
 Licencia **MIT** (ver `LICENSE`). Copyright (c) 2026 Dinosurus.
 
-## Qué es
+## Por qué existe
+
+Un agente de código escribe rápido, pero si trabaja solo se aprueba a sí mismo,
+se queda sin cupo a mitad de una tarea y olvida lo que pasó en la sesión
+anterior. La fábrica pone reglas alrededor del agente:
+
+- **Nada se integra sin evidencia.** Cada entrega pasa compuertas deterministas
+  (tipos, pruebas, lint, seguridad) sobre el commit exacto que se revisó y una
+  revisión de otra familia de modelos. El autor no aprueba su propio trabajo.
+- **Ningún agente es imprescindible.** Si uno se queda sin cupo, la tarea se
+  degrada, pasa a otro runtime o se aparca hasta que el cupo se renueva. El
+  siguiente agente retoma desde un `HANDOFF.md` y un checkpoint en Git.
+- **La memoria se conserva entre sesiones.** PostgreSQL guarda tareas,
+  compuertas, revisiones y costes. Una memoria vectorial y un Brain en Markdown
+  (por ejemplo, un vault de Obsidian) guardan lo duradero. Lo que comparten
+  todos los agentes necesita aprobación humana.
+- **Una persona decide lo irreversible:** push, deploy, migraciones
+  destructivas y cambios de alcance.
+
+## Cómo funciona
+
+```mermaid
+flowchart LR
+  subgraph Entrada
+    F["fabrica<br/>proyecto → relevo → agente"]
+  end
+  subgraph Cola["Cola (PostgreSQL)"]
+    Q[(tareas con rol,<br/>alcance y criterios)]
+  end
+  F -->|chat con el relevo cargado| H[Agente interactivo]
+  H -->|encola trabajo| Q
+  Q --> R1[Claude Code]
+  Q --> R2[Codex]
+  Q --> R3[OpenCode]
+  Q --> R4[Antigravity]
+  R1 & R2 & R3 & R4 -->|HANDOFF + commit| G{Compuertas}
+  G -->|verde| V[Revisión de otra familia]
+  G -->|rojo| Q
+  V -->|cambios pedidos| Q
+  V -->|aprobada| I[Integración fast-forward]
+  H -->|al salir: balance| B[(Brain: memoria por<br/>agente y conjunta)]
+```
+
+Hay tres formas de usarla, y se combinan:
+
+1. **Entrada a proyectos (`fabrica`).** Un menú elige el proyecto, muestra el
+   relevo (qué se hizo y cuál es el siguiente paso) y abre el agente que tenga
+   cupo, con el contexto ya cargado. Al salir, el mismo agente hace un balance
+   al estilo de Hermes: lo duradero va a su memoria, mientras que las
+   propuestas de memoria conjunta y de skills nuevas esperan aprobación.
+   [Guía](docs/factory-brain/GUIA-entrada-proyectos.md).
+2. **Cola multi-runtime (`factory`).** Las tareas se encolan con rol,
+   dificultad, archivos en alcance y criterios de aceptación. Cada runtime
+   reclama una tarea de forma atómica en su propio worktree, la entrega con un
+   `HANDOFF.md`, otro modelo la revisa y la integración publica solo el
+   candidato probado. Funciona con uno, dos, tres o cuatro runtimes.
+   [Guía](docs/factory-brain/GUIA-uso-diario-tres-runtimes.md) ·
+   [ADR-002](docs/factory-brain/propuestas/ADR-002-tres-runtimes.md).
+3. **OpenCode con el agente `factory`.** Es el flujo original: onboarding,
+   tareas verificables, modo por fases con subagentes en paralelo y worktrees,
+   revisores LLM y cierre con evidencia, todo con tools y skills de OpenCode.
+   Se describe en [Flujo de uso](#flujo-de-uso) y [Modo por fases](#modo-por-fases).
+
+La [consola web](#consola-web) (PWA, instalable en el móvil) es opcional y lee
+el mismo estado: no es otra fuente de verdad.
+
+## Qué incluye
 
 La fábrica vive en `~/.config/opencode/` y se compone de:
 
+- `scripts/fabrica` y `scripts/factory`: la entrada a proyectos y la CLI de la
+  cola. Ambas compilan `tools/factory` bajo demanda.
+- `tools/factory/entrada/`: registro de proyectos (fuera de git), detección del
+  relevo, chats de los cuatro agentes, elección de agente por cupo, skills por
+  proyecto y cierre con Brain.
+- `tools/factory/runtimes/`: adaptadores de Claude Code, Codex, OpenCode y
+  Antigravity; cuota por runtime, política de roles y límites, orquestador,
+  claims y `HANDOFF.md`.
+- `tools/factory/`: tools de perfil, tareas, checks, compuertas, seguridad, git,
+  revisiones, plan, worktrees, fases, reanudación y diagnóstico.
+- `plugins/factory/`: registro de tools, migraciones SQL, RPC de la fábrica y
+  reglas locales de Semgrep.
 - `agents/`: orquestador (`factory`), subagentes de revisión, ayuda e
   investigación, los agentes del modo por fases (`implementer` y
   `plan-reviewer`), los roles bajo demanda (`product-analyst`, `architect`,
@@ -22,56 +99,47 @@ La fábrica vive en `~/.config/opencode/` y se compone de:
   cierre. Solo se versionan las skills propias `factory-*`; las de
   `anthropics/skills` quedan en local y no se redistribuyen (ver
   `docs/skills-import.md`).
-- `tools/factory/`: tools de perfil, tareas, checks, compuertas, seguridad, git,
-  revisiones, plan, worktrees, fases, reanudación y diagnóstico.
-- `plugins/factory/`: registro de tools, migraciones SQL, RPC de la fábrica y
-  reglas locales de Semgrep.
+- `templates/runtimes/`: lo que `factory init` instala en un proyecto
+  (`/factory-next` para Claude Code, el prompt de Codex y la sección de
+  `AGENTS.md`).
 - `ui/`: consola web React/Vite para gestionar sesiones, trabajo, agentes,
   modelos, memoria y analítica. Se sirve en `127.0.0.1:4173` con proxy
   autenticado; ver `ui/README.md`.
-- `docs/factory-charter.md`: carta de gobierno, pipeline, roles y evidencias.
-- `docs/factory-update-review.md`: auditoría del paquete `Factory-update` y qué
-  se absorbió o rechazó al migrarlo a V2.
-- `docs/orchestration.md`: guía del modo por fases, esquema, coste y
-  desinstalación.
-- `docs/skills-import.md`: origen, licencias, conflictos y modo de carga de las
-  skills importadas.
-- `docs/validation-stage-d.md`: resultados de la validación de casos de borde,
-  paralelismo, fusión, `phase_close`, coste y bugs corregidos.
-- `docs/plan-review-rules.md`: hallazgos abiertos de los planes de 6 fases y
-  propuesta de aprobación por severidad y rondas agotadas.
 - `opencode.example.json`: plantilla de configuración sin claves ni rutas
   personales.
-- `.github/workflows/ci.yml`: tipos, pruebas unitarias del plugin, lint y build de
-  la consola en GitHub Actions, sin PostgreSQL ni OpenCode.
+- `.github/workflows/ci.yml`: tipos, pruebas unitarias del plugin, lint y build
+  de la consola en GitHub Actions, sin PostgreSQL ni OpenCode.
 - `biome.json` y `package.json` en la raíz: lint de desarrollo (Biome); no son
   necesarios para ejecutar la fábrica.
-
-La idea: cada tarea pasa por compuertas deterministas, revisores independientes
-y un cierre con evidencia. El orquestador no puede aprobar su propio trabajo ni
-cerrar una tarea sin compuertas en verde, revisiones aprobadas, memoria y
-evidencia por criterio.
 
 ## Arquitectura
 
 ```text
+fabrica / factory (CLI)
+  ├── tools/factory/entrada/   proyectos, relevo, chats, skills, cierre y Brain
+  └── tools/factory/runtimes/  adaptadores, cuota, política, cola y orquestador
 OpenCode V2
-  ├── agents/            roles y permisos (orquestador, revisores, roles bajo demanda)
-  ├── skills/factory-*   procedimientos: onboarding, tareas, compuertas, fases, cierre
-  ├── plugins/factory/   registra las tools, aplica migraciones y expone el RPC
-  │     └── tools/factory/   lógica: perfil, git, gates, seguridad, plan, MAM, memoria
-  ├── PostgreSQL         fuente de verdad: tasks, gate_runs, review_runs, plans, coste
-  └── ui/                consola opcional (React/Vite + proxy autenticado)
+  ├── agents/                  roles y permisos (orquestador, revisores, roles bajo demanda)
+  ├── skills/factory-*         procedimientos: onboarding, tareas, compuertas, fases, cierre
+  └── plugins/factory/         registra las tools, aplica migraciones y expone el RPC
+        └── tools/factory/     lógica: perfil, git, gates, seguridad, plan, MAM, memoria
+PostgreSQL                     fuente de verdad: tareas, cola, compuertas, revisiones, coste
+Brain (Markdown, opcional)     memoria por agente, memoria conjunta y relevo por proyecto
+ui/                            consola opcional (React/Vite + proxy autenticado, PWA)
 ```
 
 La separación por capas (estado, procedimientos, roles, conocimiento, perfil y
-evidencia) está en `docs/factory-charter.md` §3. La regla es una sola fuente de
-verdad en PostgreSQL: la UI y los agentes leen y escriben ahí, no en un tablero
-paralelo.
+evidencia) está en `docs/factory-charter.md` §3. Hay una sola fuente de verdad
+en PostgreSQL: la CLI, la UI y los agentes leen y escriben ahí, no en un tablero
+paralelo. Los datos de cada persona (registro de proyectos, Brain, cupos,
+contraseñas) viven fuera del repositorio.
 
 ## Requisitos
 
 - **OpenCode V2** (probado con `2.2.5`).
+- Opcional, para la cola y la entrada multi-agente: los CLI `claude` (Claude
+  Code), `codex` y `agy` (Antigravity). La fábrica usa los que encuentre en el
+  `PATH`; `factory doctor` muestra cuáles quedaron habilitados.
 - **PostgreSQL + pgvector** para la memoria y las tablas de la fábrica.
 - **Node.js 20+** y `npm` para las dependencias del plugin.
 - Escáneres: **Gitleaks**, **OSV-Scanner** y **Trivy**; **Semgrep** es necesario
@@ -747,6 +815,12 @@ worktrees— están en `docs/orchestration.md` §8 y en
 | Documento | Contenido |
 |---|---|
 | `docs/factory-charter.md` | Carta de gobierno: misión, pipeline, roles, evidencias, aprobación humana. |
+| `docs/factory-brain/GUIA-entrada-proyectos.md` | Entrada a proyectos (`fabrica`): agentes por cupo, chats, skills, Brain y cierre. |
+| `docs/factory-brain/GUIA-uso-diario-tres-runtimes.md` | Cola multi-runtime: encolar, reclamar, entregar, revisar e integrar. |
+| `docs/factory-brain/propuestas/ADR-002-tres-runtimes.md` | Decisión: varios runtimes sobre un cerebro compartido, cuota y relevo. |
+| `docs/factory-brain/propuestas/ADR-001-ruteo-hibrido-chatgpt-go.md` | Decisión: ruteo de modelos entre suscripciones y proveedores. |
+| `docs/factory-brain/IMPLEMENTACION-*.md` | Evidencia de implementación: pruebas, E2E reales y límites conocidos. |
+| `docs/factory-brain/DEEPSEEK-offpeak.md` | DeepSeek directo solo en horas valle. |
 | `docs/orchestration.md` | Modo por fases: esquema, worktrees, coste y desinstalación. |
 | `docs/factory-console.md` | Consola web: arranque, acceso, seguridad y operación. |
 | `docs/factory-console-roadmap.md` | Hoja de ruta de la consola. |
@@ -759,6 +833,7 @@ worktrees— están en `docs/orchestration.md` §8 y en
 | `CONTRIBUTING.md` | Issues, pull requests, pruebas, estilo y licencia de las aportaciones. |
 | `COMMERCIAL.md` | Modelo open source y servicios profesionales opcionales. |
 | `SECURITY.md` | Auditoría de seguridad del repositorio y reporte responsable. |
+| `scripts/factory-check-publico` | Comprueba un árbol antes de publicarlo: secretos, nombres privados de una lista local, rutas del home y symlinks. |
 | `THIRD-PARTY.md` | Dependencias, licencias y restricciones de redistribución. |
 
 ## Servicios profesionales

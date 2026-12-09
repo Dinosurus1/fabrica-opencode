@@ -96,9 +96,25 @@ export const FactoryRpc = Rpc.define({
           id: { type: "string" },
           confirmed: { type: "boolean" },
           make_default: { type: "boolean" },
+          project_id: { type: "string" },
+          approval_id: { type: "string" },
           session_id: { type: "string" },
         },
         required: ["id"],
+        additionalProperties: false,
+      },
+      output: anyObject,
+    },
+    "profiles.approval_request": {
+      input: {
+        type: "object",
+        properties: {
+          profile_id: { type: "string" },
+          id: { type: "string" },
+          action: { type: "string", enum: ["profile.apply", "profile.rollback"] },
+          project_id: { type: "string" },
+          session_id: { type: "string" },
+        },
         additionalProperties: false,
       },
       output: anyObject,
@@ -322,6 +338,27 @@ export const FactoryRpc = Rpc.define({
           confirmed: { type: "boolean" },
         },
         required: ["scope"],
+        additionalProperties: false,
+      },
+      output: anyObject,
+    },
+    "quota.status": {
+      input: {
+        type: "object",
+        properties: {
+          provider_id: { type: "string" },
+          limit: { type: "integer", minimum: 1, maximum: 100 },
+        },
+        additionalProperties: false,
+      },
+      output: anyObject,
+    },
+    "runtime.status": {
+      input: {
+        type: "object",
+        properties: {
+          project_path: { type: "string" },
+        },
         additionalProperties: false,
       },
       output: anyObject,

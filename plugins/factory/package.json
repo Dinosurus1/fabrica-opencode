@@ -10,7 +10,8 @@
   "scripts": {
     "clean:test": "node -e \"require('node:fs').rmSync('.test-build', { recursive: true, force: true })\"",
     "pretest": "npm run clean:test",
-    "test": "tsc -p tsconfig.tests.json && node --test .test-build/tools/factory"
+    "test": "tsc -p tsconfig.tests.json && node --test .test-build/tools/factory/*.test.js .test-build/tools/factory/runtimes/*.test.js .test-build/tools/factory/entrada/*.test.js",
+    "build:cli": "tsc -p tsconfig.cli.json"
   },
   "dependencies": {
     "@opencode/plugin": "2.2.5",

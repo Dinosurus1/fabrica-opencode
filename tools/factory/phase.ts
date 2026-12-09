@@ -125,7 +125,7 @@ export function createPhaseTools(deps: PhaseToolsDeps): ToolDef[] {
         const sensitive = tasks.some((task) => isSensitiveTask(task));
         const roles = sensitive ? ["security", "code", "qa"] : ["code", "qa"];
         const authorModel = MODELS.orchestrator;
-        const route = Object.fromEntries(roles.map((role) => [role, routeReview(authorModel, role as "security" | "code" | "qa")]));
+        const route = Object.fromEntries(roles.map((role) => [role, routeReview(authorModel, role as "security" | "code" | "qa", true)]));
         for (const role of roles) {
           if (sameFamily(authorModel, route[role]!)) return fail(`El revisor ${role} es de la misma familia que el orquestador.`);
         }

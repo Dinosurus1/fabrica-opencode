@@ -105,7 +105,7 @@ export interface PlanReviewRecord {
   tokensCacheRead: number;
   tokensCacheWrite: number;
   costUsd: number;
-  costSource: "provider" | "catalog" | "unknown";
+  costSource: "provider" | "catalog" | "subscription" | "free" | "local" | "unknown";
   costBasis: string | null;
   createdAt: string;
 }
@@ -138,7 +138,7 @@ export interface SubtaskRunRecord {
   tokensCacheRead: number;
   tokensCacheWrite: number;
   costUsd: number;
-  costSource: "provider" | "catalog" | "unknown";
+  costSource: "provider" | "catalog" | "subscription" | "free" | "local" | "unknown";
   costBasis: string | null;
   startedAt: string;
   finishedAt: string | null;
@@ -159,7 +159,7 @@ export interface PhaseClosureRecord {
   tokensCacheRead: number;
   tokensCacheWrite: number;
   costUsd: number;
-  costSource: "provider" | "catalog" | "unknown";
+  costSource: "provider" | "catalog" | "subscription" | "free" | "local" | "unknown";
   createdAt: string;
 }
 
@@ -317,6 +317,12 @@ function mapPlanTask(row: PlanTaskRow): PlanTaskRecord {
   };
 }
 
+function asCostSource(value: unknown): "provider" | "catalog" | "subscription" | "free" | "local" | "unknown" {
+  return value === "provider" || value === "catalog" || value === "subscription" || value === "free" || value === "local"
+    ? value
+    : "unknown";
+}
+
 function mapPlanReview(row: Record<string, unknown>): PlanReviewRecord {
   return {
     id: String(row.id),
@@ -337,7 +343,7 @@ function mapPlanReview(row: Record<string, unknown>): PlanReviewRecord {
     tokensCacheRead: num(row.tokens_cache_read),
     tokensCacheWrite: num(row.tokens_cache_write),
     costUsd: num(row.cost_usd),
-    costSource: row.cost_source === "provider" || row.cost_source === "catalog" ? row.cost_source : "unknown",
+    costSource: asCostSource(row.cost_source),
     costBasis: typeof row.cost_basis === "string" ? row.cost_basis : null,
     createdAt: iso(row.created_at as Date | string | null) ?? "",
   };
@@ -364,7 +370,7 @@ function mapSubtaskRun(row: Record<string, unknown>): SubtaskRunRecord {
     tokensCacheRead: num(row.tokens_cache_read),
     tokensCacheWrite: num(row.tokens_cache_write),
     costUsd: num(row.cost_usd),
-    costSource: row.cost_source === "provider" || row.cost_source === "catalog" ? row.cost_source : "unknown",
+    costSource: asCostSource(row.cost_source),
     costBasis: typeof row.cost_basis === "string" ? row.cost_basis : null,
     startedAt: iso(row.started_at as Date | string | null) ?? "",
     finishedAt: iso(row.finished_at as Date | string | null),
@@ -389,7 +395,7 @@ function mapPhaseClosure(row: Record<string, unknown>): PhaseClosureRecord {
     tokensCacheRead: num(row.tokens_cache_read),
     tokensCacheWrite: num(row.tokens_cache_write),
     costUsd: num(row.cost_usd),
-    costSource: row.cost_source === "provider" || row.cost_source === "catalog" ? row.cost_source : "unknown",
+    costSource: asCostSource(row.cost_source),
     createdAt: iso(row.created_at as Date | string | null) ?? "",
   };
 }
@@ -671,7 +677,7 @@ export function createPlanStore(query: QueryFn, init: () => Promise<void>) {
     usage: {
       tokens: { input: number; output: number; reasoning: number; cacheRead: number; cacheWrite: number };
       costUsd: number;
-      costSource: "provider" | "catalog" | "unknown";
+      costSource: "provider" | "catalog" | "subscription" | "free" | "local" | "unknown";
       costBasis: string | null;
     };
   }): Promise<PlanReviewRecord> {
@@ -775,7 +781,7 @@ export function createPlanStore(query: QueryFn, init: () => Promise<void>) {
     usage: {
       tokens: { input: number; output: number; reasoning: number; cacheRead: number; cacheWrite: number };
       costUsd: number;
-      costSource: "provider" | "catalog" | "unknown";
+      costSource: "provider" | "catalog" | "subscription" | "free" | "local" | "unknown";
       costBasis: string | null;
     };
     finishedAt?: string | null;
@@ -824,7 +830,7 @@ export function createPlanStore(query: QueryFn, init: () => Promise<void>) {
       usage?: {
         tokens: { input: number; output: number; reasoning: number; cacheRead: number; cacheWrite: number };
         costUsd: number;
-        costSource: "provider" | "catalog" | "unknown";
+        costSource: "provider" | "catalog" | "subscription" | "free" | "local" | "unknown";
         costBasis: string | null;
       };
       finishedAt?: string | null;
@@ -887,7 +893,7 @@ export function createPlanStore(query: QueryFn, init: () => Promise<void>) {
     usage: {
       tokens: { input: number; output: number; reasoning: number; cacheRead: number; cacheWrite: number };
       costUsd: number;
-      costSource: "provider" | "catalog" | "unknown";
+      costSource: "provider" | "catalog" | "subscription" | "free" | "local" | "unknown";
     };
   }): Promise<PhaseClosureRecord> {
     await init();

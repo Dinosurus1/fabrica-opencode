@@ -10,6 +10,8 @@
 
 import type { QueryFn } from "./db.js";
 
+export type PricingKind = "metered" | "free" | "subscription" | "local" | "unknown";
+
 export interface ModelInput {
   providerId: string;
   modelId: string;
@@ -25,6 +27,7 @@ export interface ModelInput {
   costOutput?: number | null;
   costCacheRead?: number | null;
   costCacheWrite?: number | null;
+  pricingKind?: PricingKind;
   capabilities?: Record<string, unknown>;
   variants?: unknown[];
 }
@@ -58,6 +61,7 @@ export interface ModelRecord {
   costOutput: number | null;
   costCacheRead: number | null;
   costCacheWrite: number | null;
+  pricingKind: PricingKind;
   capabilities: Record<string, unknown>;
   variants: unknown[];
   authorized: boolean;
@@ -94,6 +98,14 @@ export interface ProfilePolicy {
   requireTools?: boolean;
   minContext?: number;
   noSilentFallback?: boolean;
+  allowSubscription?: boolean;
+  maxConcurrentSubscription?: number;
+  fallbackProviders?: string[];
+  fallbackModels?: string[];
+  /** Permite `openai/*` (suscripción) como fallback de tareas no difíciles. */
+  allowSubscriptionFallback?: boolean;
+  /** Claude vía OpenCode solo entra en el fallback cuando está verificado. */
+  claudeFallbackVerified?: boolean;
 }
 
 export interface ProfileAssignment {
@@ -162,6 +174,8 @@ export interface ExecutionStartInput {
   agentId?: string | null;
   providerId?: string | null;
   modelId?: string | null;
+  modelVariant?: string | null;
+  pricingKind?: PricingKind | null;
   role?: string | null;
   taskId?: string | null;
   planId?: string | null;
@@ -171,11 +185,13 @@ export interface ExecutionStartInput {
   toolVersions?: Record<string, unknown>;
   gateRunId?: string | null;
   priceVersion?: string | null;
+  approvalId?: string | null;
   metadata?: Record<string, unknown>;
 }
 
 export interface ExecutionFinishInput {
   status: string;
+  providerId?: string | null;
   tokensInput?: number;
   tokensOutput?: number;
   tokensReasoning?: number;
@@ -184,6 +200,11 @@ export interface ExecutionFinishInput {
   costUsd?: number | null;
   costSource?: string | null;
   weightedTokens?: number;
+  modelVariant?: string | null;
+  pricingKind?: PricingKind | null;
+  fallbackFrom?: string | null;
+  quotaEstimate?: Record<string, unknown> | null;
+  approvalId?: string | null;
   budgetUnit?: string | null;
   reservedWeightedTokens?: number | null;
   reservedCostUsd?: number | null;
@@ -204,6 +225,8 @@ export interface ExecutionRecord {
   agentId: string | null;
   providerId: string | null;
   modelId: string | null;
+  modelVariant: string | null;
+  pricingKind: PricingKind | null;
   role: string | null;
   taskId: string | null;
   planId: string | null;
@@ -227,6 +250,9 @@ export interface ExecutionRecord {
   error: string | null;
   gateRunId: string | null;
   priceVersion: string | null;
+  fallbackFrom: string | null;
+  quotaEstimate: Record<string, unknown> | null;
+  approvalId: string | null;
   toolVersions: Record<string, unknown>;
   metadata: Record<string, unknown>;
   startedAt: string;
@@ -242,6 +268,53 @@ export interface ExecutionFilter {
   taskId?: string;
   limit?: number;
   offset?: number;
+}
+
+export interface ProfileApplication {
+  id: string;
+  profileId: string;
+  projectId: string;
+  location: string | null;
+  scope: "project" | "session";
+  sessionId: string | null;
+  profileRevision: string;
+  approvalId: string | null;
+  active: boolean;
+  appliedAt: string;
+  revokedAt: string | null;
+  revokedBySession: string | null;
+  metadata: Record<string, unknown>;
+}
+
+export interface ApprovalRecord {
+  id: string;
+  action: string;
+  resource: string;
+  scope: string;
+  version: string;
+  nonce: string;
+  status: "pending" | "approved" | "used" | "rejected" | "expired";
+  requestedBySession: string | null;
+  requestedByAgent: string | null;
+  approvedBySession: string | null;
+  expiresAt: string;
+  usedAt: string | null;
+  usedBySession: string | null;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface QuotaWindow {
+  providerId: string;
+  windowKind: "5h" | "week" | "month";
+  windowStart: string;
+  windowEnd: string;
+  estimatedUsedWeighted: number;
+  observed429: number;
+  limitEstimate: number | null;
+  reservePct: number | null;
+  metadata: Record<string, unknown>;
+  updatedAt: string;
 }
 
 export interface ModelHistoryRecord {
@@ -380,6 +453,7 @@ interface ModelRow {
   cost_output: string | number | null;
   cost_cache_read: string | number | null;
   cost_cache_write: string | number | null;
+  pricing_kind: string;
   capabilities: unknown;
   variants: unknown;
   authorized: boolean;
@@ -417,6 +491,8 @@ interface ExecutionRow {
   agent_id: string | null;
   provider_id: string | null;
   model_id: string | null;
+  model_variant: string | null;
+  pricing_kind: string | null;
   role: string | null;
   task_id: string | null;
   plan_id: string | null;
@@ -440,6 +516,9 @@ interface ExecutionRow {
   error: string | null;
   gate_run_id: string | null;
   price_version: string | null;
+  fallback_from: string | null;
+  quota_estimate: unknown;
+  approval_id: string | null;
   tool_versions: unknown;
   metadata: unknown;
   started_at: Date | string;
@@ -504,6 +583,7 @@ function mapModel(row: ModelRow): ModelRecord {
     costOutput: numberOrNull(row.cost_output),
     costCacheRead: numberOrNull(row.cost_cache_read),
     costCacheWrite: numberOrNull(row.cost_cache_write),
+    pricingKind: (row.pricing_kind as PricingKind) ?? "unknown",
     capabilities: asObject(row.capabilities),
     variants: asArray(row.variants),
     authorized: row.authorized,
@@ -594,6 +674,8 @@ function mapExecution(row: ExecutionRow): ExecutionRecord {
     agentId: row.agent_id,
     providerId: row.provider_id,
     modelId: row.model_id,
+    modelVariant: row.model_variant,
+    pricingKind: (row.pricing_kind as PricingKind) ?? null,
     role: row.role,
     taskId: row.task_id,
     planId: row.plan_id,
@@ -618,10 +700,35 @@ function mapExecution(row: ExecutionRow): ExecutionRecord {
     error: row.error,
     gateRunId: row.gate_run_id,
     priceVersion: row.price_version,
+    fallbackFrom: row.fallback_from,
+    quotaEstimate: row.quota_estimate ? asObject(row.quota_estimate) : null,
+    approvalId: row.approval_id,
     toolVersions: asObject(row.tool_versions),
     metadata: asObject(row.metadata),
     startedAt: ISO(row.started_at) ?? "",
     finishedAt: ISO(row.finished_at),
+  };
+}
+
+function mapApproval(row: Record<string, unknown>): ApprovalRecord {
+  return {
+    id: String(row.id),
+    action: String(row.action),
+    resource: String(row.resource),
+    scope: String(row.scope),
+    version: String(row.version),
+    nonce: String(row.nonce),
+    status: row.status === "approved" || row.status === "used" || row.status === "rejected" || row.status === "expired"
+      ? row.status
+      : "pending",
+    requestedBySession: row.requested_by_session ? String(row.requested_by_session) : null,
+    requestedByAgent: row.requested_by_agent ? String(row.requested_by_agent) : null,
+    approvedBySession: row.approved_by_session ? String(row.approved_by_session) : null,
+    expiresAt: ISO(row.expires_at as Date | string) ?? "",
+    usedAt: row.used_at ? ISO(row.used_at as Date | string) : null,
+    usedBySession: row.used_by_session ? String(row.used_by_session) : null,
+    metadata: asObject(row.metadata),
+    createdAt: ISO(row.created_at as Date | string) ?? "",
   };
 }
 
@@ -652,6 +759,32 @@ export function budgetKey(input: BudgetInput): string {
   return `task:${input.projectId}:${input.taskId ?? "none"}`;
 }
 
+function startOfWindow(kind: "5h" | "week" | "month", now: Date): Date {
+  const date = new Date(now.getTime());
+  if (kind === "5h") {
+    const fiveHours = 5 * 60 * 60 * 1000;
+    return new Date(Math.floor(date.getTime() / fiveHours) * fiveHours);
+  }
+  if (kind === "week") {
+    const day = date.getUTCDay();
+    const mondayOffset = (day + 6) % 7;
+    date.setUTCHours(0, 0, 0, 0);
+    date.setUTCDate(date.getUTCDate() - mondayOffset);
+    return date;
+  }
+  date.setUTCHours(0, 0, 0, 0);
+  date.setUTCDate(1);
+  return date;
+}
+
+function endOfWindow(kind: "5h" | "week" | "month", start: Date): Date {
+  const date = new Date(start.getTime());
+  if (kind === "5h") date.setTime(date.getTime() + 5 * 60 * 60 * 1000);
+  else if (kind === "week") date.setUTCDate(date.getUTCDate() + 7);
+  else date.setUTCMonth(date.getUTCMonth() + 1);
+  return date;
+}
+
 export class MamStore {
   constructor(private readonly query: QueryFn) {}
 
@@ -671,27 +804,32 @@ export class MamStore {
       cost_output: model.costOutput ?? null,
       cost_cache_read: model.costCacheRead ?? null,
       cost_cache_write: model.costCacheWrite ?? null,
+      pricing_kind: model.pricingKind ?? "unknown",
       capabilities: model.capabilities ?? {},
       variants: model.variants ?? [],
     }));
 
-    if (modelPayload.length > 0) {
+    const uniquePayload = Array.from(
+      new Map(modelPayload.map((model) => [`${model.provider_id}/${model.model_id}`, model])).values(),
+    );
+
+    if (uniquePayload.length > 0) {
       await this.query(
         `INSERT INTO factory_models (
            provider_id, model_id, name, family, type, status, enabled,
            context_limit, input_limit, output_limit,
            cost_input, cost_output, cost_cache_read, cost_cache_write,
-           capabilities, variants, last_seen_at, updated_at
+           pricing_kind, capabilities, variants, last_seen_at, updated_at
          )
          SELECT provider_id, model_id, name, family, type, status, enabled,
                 context_limit, input_limit, output_limit,
                 cost_input, cost_output, cost_cache_read, cost_cache_write,
-                capabilities, variants, now(), now()
+                pricing_kind, capabilities, variants, now(), now()
          FROM jsonb_to_recordset($1::jsonb) AS x(
            provider_id text, model_id text, name text, family text, type text,
            status text, enabled boolean, context_limit integer, input_limit integer,
            output_limit integer, cost_input numeric, cost_output numeric,
-           cost_cache_read numeric, cost_cache_write numeric,
+           cost_cache_read numeric, cost_cache_write numeric, pricing_kind text,
            capabilities jsonb, variants jsonb
          )
          ON CONFLICT (provider_id, model_id) DO UPDATE SET
@@ -707,11 +845,12 @@ export class MamStore {
            cost_output = EXCLUDED.cost_output,
            cost_cache_read = EXCLUDED.cost_cache_read,
            cost_cache_write = EXCLUDED.cost_cache_write,
+           pricing_kind = EXCLUDED.pricing_kind,
            capabilities = EXCLUDED.capabilities,
            variants = EXCLUDED.variants,
            last_seen_at = now(),
            updated_at = now()`,
-        [JSON.stringify(modelPayload)],
+        [JSON.stringify(uniquePayload)],
       );
     }
 
@@ -1080,10 +1219,10 @@ export class MamStore {
     const result = await this.query<{ id: string }>(
       `INSERT INTO factory_execution_log (
          project_id, phase, parent_execution_id, profile_id, session_id, agent_id,
-         provider_id, model_id, role, task_id, plan_id, mode, selection_reason,
-         attempt, tool_versions, gate_run_id, price_version, metadata, status, started_at
+         provider_id, model_id, model_variant, pricing_kind, role, task_id, plan_id, mode, selection_reason,
+         attempt, tool_versions, gate_run_id, price_version, approval_id, metadata, status, started_at
        )
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,'running',now())
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,'running',now())
        RETURNING id`,
       [
         input.projectId ?? null,
@@ -1094,6 +1233,8 @@ export class MamStore {
         input.agentId ?? null,
         input.providerId ?? null,
         input.modelId ?? null,
+        input.modelVariant ?? null,
+        input.pricingKind ?? null,
         input.role ?? null,
         input.taskId ?? null,
         input.planId ?? null,
@@ -1103,6 +1244,7 @@ export class MamStore {
         JSON.stringify(input.toolVersions ?? {}),
         input.gateRunId ?? null,
         input.priceVersion ?? null,
+        input.approvalId ?? null,
         JSON.stringify(input.metadata ?? {}),
       ],
     );
@@ -1129,6 +1271,11 @@ export class MamStore {
          error = $16,
          gate_run_id = COALESCE($17, gate_run_id),
          metadata = metadata || $18::jsonb,
+         model_variant = COALESCE($19, model_variant),
+         pricing_kind = COALESCE($20, pricing_kind),
+         fallback_from = COALESCE($21, fallback_from),
+         quota_estimate = COALESCE($22, quota_estimate),
+         approval_id = COALESCE($23, approval_id),
          finished_at = now()
        WHERE id = $1`,
       [
@@ -1150,14 +1297,56 @@ export class MamStore {
         input.error ?? null,
         input.gateRunId ?? null,
         JSON.stringify(input.metadata ?? {}),
+        input.modelVariant ?? null,
+        input.pricingKind ?? null,
+        input.fallbackFrom ?? null,
+        input.quotaEstimate ? JSON.stringify(input.quotaEstimate) : null,
+        input.approvalId ?? null,
       ],
     );
+    if (input.pricingKind === "subscription" && input.providerId) {
+      const now = new Date();
+      const observed429 = input.status === "quota_exhausted" || input.status === "rate_limited" ? 1 : 0;
+      for (const kind of ["5h", "week", "month"] as const) {
+        const start = startOfWindow(kind, now);
+        await this.recordQuotaUsage({
+          providerId: input.providerId,
+          windowKind: kind,
+          windowStart: start,
+          windowEnd: endOfWindow(kind, start),
+          weightedTokens: input.weightedTokens ?? 0,
+          observed429,
+          metadata: { source: "execution_log", pricing_kind: "subscription" },
+        }).catch(() => undefined);
+      }
+    }
   }
 
   async setExecutionSession(id: string, sessionId: string): Promise<void> {
     await this.query(
       `UPDATE factory_execution_log SET session_id = $2 WHERE id = $1`,
       [id, sessionId],
+    );
+  }
+
+  async setExecutionModel(
+    id: string,
+    providerId: string,
+    modelId: string,
+    variant: string | null,
+    pricingKind: PricingKind | null,
+    fallbackFrom: string | null,
+  ): Promise<void> {
+    await this.query(
+      `UPDATE factory_execution_log
+       SET provider_id = $2,
+           model_id = $3,
+           model_variant = $4,
+           pricing_kind = $5,
+           fallback_from = COALESCE(fallback_from, $6),
+           metadata = metadata || jsonb_build_object('actual_model', $7)
+       WHERE id = $1`,
+      [id, providerId, modelId, variant, pricingKind, fallbackFrom, `${providerId}/${modelId}${variant ? `#${variant}` : ""}`],
     );
   }
 
@@ -1277,11 +1466,263 @@ export class MamStore {
     return result.rows[0]?.version ?? null;
   }
 
+  async getActiveProfileApplication(projectId: string): Promise<ProfileApplication | null> {
+    const result = await this.query<Record<string, unknown>>(
+      `SELECT * FROM factory_profile_applications
+       WHERE project_id = $1 AND active
+       ORDER BY applied_at DESC
+       LIMIT 1`,
+      [projectId],
+    );
+    const row = result.rows[0];
+    if (!row) return null;
+    return {
+      id: String(row.id),
+      profileId: String(row.profile_id),
+      projectId: String(row.project_id),
+      location: row.location ? String(row.location) : null,
+      scope: row.scope === "session" ? "session" : "project",
+      sessionId: row.session_id ? String(row.session_id) : null,
+      profileRevision: String(row.profile_revision ?? ""),
+      approvalId: row.approval_id ? String(row.approval_id) : null,
+      active: Boolean(row.active),
+      appliedAt: ISO(row.applied_at as Date | string) ?? "",
+      revokedAt: row.revoked_at ? ISO(row.revoked_at as Date | string) : null,
+      revokedBySession: row.revoked_by_session ? String(row.revoked_by_session) : null,
+      metadata: asObject(row.metadata),
+    };
+  }
+
+  async setProfileApplication(input: {
+    profileId: string;
+    projectId: string;
+    location?: string | null;
+    scope: "project" | "session";
+    sessionId?: string | null;
+    profileRevision: string;
+    approvalId?: string | null;
+    metadata?: Record<string, unknown>;
+  }): Promise<ProfileApplication> {
+    const result = await this.query<Record<string, unknown>>(
+      `WITH revoked AS (
+         UPDATE factory_profile_applications
+         SET active = false, revoked_at = now(), revoked_by_session = $6
+         WHERE project_id = $2 AND active
+         RETURNING id
+       )
+       INSERT INTO factory_profile_applications (
+         profile_id, project_id, location, scope, session_id, profile_revision,
+         approval_id, metadata
+       )
+       VALUES ($1, $2, $3, $4, $5, $7, $8, $9)
+       RETURNING *`,
+      [
+        input.profileId,
+        input.projectId,
+        input.location ?? null,
+        input.scope,
+        input.sessionId ?? null,
+        input.sessionId ?? null,
+        input.profileRevision,
+        input.approvalId ?? null,
+        JSON.stringify(input.metadata ?? {}),
+      ],
+    );
+    const row = result.rows[0]!;
+    return {
+      id: String(row.id),
+      profileId: String(row.profile_id),
+      projectId: String(row.project_id),
+      location: row.location ? String(row.location) : null,
+      scope: row.scope === "session" ? "session" : "project",
+      sessionId: row.session_id ? String(row.session_id) : null,
+      profileRevision: String(row.profile_revision ?? ""),
+      approvalId: row.approval_id ? String(row.approval_id) : null,
+      active: Boolean(row.active),
+      appliedAt: ISO(row.applied_at as Date | string) ?? "",
+      revokedAt: null,
+      revokedBySession: null,
+      metadata: asObject(row.metadata),
+    };
+  }
+
+  async revokeProfileApplication(projectId: string, sessionId?: string | null): Promise<boolean> {
+    const result = await this.query(
+      `UPDATE factory_profile_applications
+       SET active = false, revoked_at = now(), revoked_by_session = $2
+       WHERE project_id = $1 AND active`,
+      [projectId, sessionId ?? null],
+    );
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  async revokeProfileApplicationsForProfile(profileId: string): Promise<number> {
+    const result = await this.query(
+      `UPDATE factory_profile_applications
+       SET active = false, revoked_at = now()
+       WHERE profile_id = $1 AND active`,
+      [profileId],
+    );
+    return result.rowCount ?? 0;
+  }
+
+  async createApproval(input: {
+    action: string;
+    resource: string;
+    scope: string;
+    version: string;
+    status?: "pending" | "approved";
+    requestedBySession?: string | null;
+    requestedByAgent?: string | null;
+    approvedBySession?: string | null;
+    ttlSeconds?: number;
+    metadata?: Record<string, unknown>;
+  }): Promise<ApprovalRecord> {
+    const ttl = Math.max(30, Math.min(input.ttlSeconds ?? 300, 3600));
+    const nonce = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+    const status = input.status ?? "approved";
+    const result = await this.query<Record<string, unknown>>(
+      `INSERT INTO factory_approvals (
+         action, resource, scope, version, nonce, status,
+         requested_by_session, requested_by_agent, approved_by_session,
+         expires_at, metadata
+       )
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9, now() + ($10 || ' seconds')::interval, $11)
+       RETURNING *`,
+      [
+        input.action,
+        input.resource,
+        input.scope,
+        input.version,
+        nonce,
+        status,
+        input.requestedBySession ?? null,
+        input.requestedByAgent ?? null,
+        status === "approved" ? input.approvedBySession ?? input.requestedBySession ?? null : null,
+        String(ttl),
+        JSON.stringify(input.metadata ?? {}),
+      ],
+    );
+    return mapApproval(result.rows[0]!);
+  }
+
+  async consumeApproval(id: string, sessionId?: string | null): Promise<ApprovalRecord | null> {
+    const result = await this.query<Record<string, unknown>>(
+      `UPDATE factory_approvals
+       SET status = 'used', used_at = now(), used_by_session = $2
+       WHERE id = $1
+         AND status = 'approved'
+         AND used_at IS NULL
+         AND expires_at > now()
+       RETURNING *`,
+      [id, sessionId ?? null],
+    );
+    return result.rows[0] ? mapApproval(result.rows[0]) : null;
+  }
+
+  async getApproval(id: string): Promise<ApprovalRecord | null> {
+    const result = await this.query<Record<string, unknown>>(
+      `SELECT * FROM factory_approvals WHERE id = $1`,
+      [id],
+    );
+    return result.rows[0] ? mapApproval(result.rows[0]) : null;
+  }
+
+  async recordQuotaUsage(input: {
+    providerId: string;
+    windowKind: "5h" | "week" | "month";
+    windowStart: Date;
+    windowEnd: Date;
+    weightedTokens: number;
+    observed429?: number;
+    limitEstimate?: number | null;
+    reservePct?: number | null;
+    metadata?: Record<string, unknown>;
+  }): Promise<void> {
+    await this.query(
+      `INSERT INTO factory_quota_windows (
+         provider_id, window_kind, window_start, window_end,
+         estimated_used_weighted, observed_429, limit_estimate, reserve_pct, metadata
+       )
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+       ON CONFLICT (provider_id, window_kind, window_start) DO UPDATE SET
+         window_end = EXCLUDED.window_end,
+         estimated_used_weighted = factory_quota_windows.estimated_used_weighted + EXCLUDED.estimated_used_weighted,
+         observed_429 = factory_quota_windows.observed_429 + EXCLUDED.observed_429,
+         limit_estimate = COALESCE(EXCLUDED.limit_estimate, factory_quota_windows.limit_estimate),
+         reserve_pct = COALESCE(EXCLUDED.reserve_pct, factory_quota_windows.reserve_pct),
+         metadata = factory_quota_windows.metadata || EXCLUDED.metadata,
+         updated_at = now()`,
+      [
+        input.providerId,
+        input.windowKind,
+        input.windowStart.toISOString(),
+        input.windowEnd.toISOString(),
+        Math.max(0, Math.round(input.weightedTokens)),
+        Math.max(0, Math.round(input.observed429 ?? 0)),
+        input.limitEstimate ?? null,
+        input.reservePct ?? null,
+        JSON.stringify(input.metadata ?? {}),
+      ],
+    );
+  }
+
+  async recordObservedAllowance(providerId: string, raw: string, metadata: Record<string, unknown> = {}): Promise<void> {
+    const now = new Date();
+    for (const kind of ["5h", "week", "month"] as const) {
+      const start = startOfWindow(kind, now);
+      await this.recordQuotaUsage({
+        providerId,
+        windowKind: kind,
+        windowStart: start,
+        windowEnd: endOfWindow(kind, start),
+        weightedTokens: 0,
+        observed429: 0,
+        metadata: { ...metadata, observed_allowance: raw },
+      }).catch(() => undefined);
+    }
+  }
+
+  async listQuotaWindows(providerId?: string, limit = 20): Promise<QuotaWindow[]> {
+    const conditions: string[] = [];
+    const params: unknown[] = [];
+    if (providerId) {
+      params.push(providerId);
+      conditions.push(`provider_id = $${params.length}`);
+    }
+    params.push(Math.min(Math.max(limit, 1), 100));
+    const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+    const result = await this.query<Record<string, unknown>>(
+      `SELECT * FROM factory_quota_windows ${where}
+       ORDER BY window_start DESC
+       LIMIT $${params.length}`,
+      params,
+    );
+    return result.rows.map((row) => ({
+      providerId: String(row.provider_id),
+      windowKind: row.window_kind === "week" ? "week" : row.window_kind === "month" ? "month" : "5h",
+      windowStart: ISO(row.window_start as Date | string) ?? "",
+      windowEnd: ISO(row.window_end as Date | string) ?? "",
+      estimatedUsedWeighted: Number(row.estimated_used_weighted ?? 0),
+      observed429: Number(row.observed_429 ?? 0),
+      limitEstimate: row.limit_estimate === null ? null : Number(row.limit_estimate),
+      reservePct: row.reserve_pct === null ? null : Number(row.reserve_pct),
+      metadata: asObject(row.metadata),
+      updatedAt: ISO(row.updated_at as Date | string) ?? "",
+    }));
+  }
+
   async modelPrice(
     providerId: string,
     modelId: string,
     version?: string | null,
-  ): Promise<{ input: number | null; output: number | null; cacheRead: number | null; cacheWrite: number | null } | null> {
+  ): Promise<{
+    input: number | null;
+    output: number | null;
+    cacheRead: number | null;
+    cacheWrite: number | null;
+    pricingKind: PricingKind;
+  } | null> {
     const resolvedVersion = version ?? (await this.priceVersion());
     if (!resolvedVersion) return null;
     const result = await this.query<{
@@ -1315,11 +1756,16 @@ export class MamStore {
       }
     }
     if (!row) return null;
+    const pricing = await this.query<{ pricing_kind: string }>(
+      `SELECT pricing_kind FROM factory_models WHERE provider_id = $1 AND model_id = $2`,
+      [providerId, modelId],
+    );
     return {
       input: numberOrNull(row.input),
       output: numberOrNull(row.output),
       cacheRead: numberOrNull(row.cache_read),
       cacheWrite: numberOrNull(row.cache_write),
+      pricingKind: (pricing.rows[0]?.pricing_kind as PricingKind) ?? "unknown",
     };
   }
 

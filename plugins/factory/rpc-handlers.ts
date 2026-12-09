@@ -20,11 +20,14 @@ import {
 import {
   applyProfileFromStore,
   parseProfileInput,
+  profileRevision,
   syncCatalogFromRuntime,
   validateProfileInput,
   type MamRuntime,
 } from "../../tools/factory/mam.js";
 import { recommendProfile } from "../../tools/factory/profile-recommend.js";
+import { statusSnapshot } from "../../tools/factory/runtimes/orchestrator.js";
+import { createPgRtStore, type PgPoolLike } from "../../tools/factory/runtimes/store.js";
 
 export interface FactoryRpcDeps {
   mam: MamRuntime;
@@ -193,14 +196,20 @@ export function createFactoryRpcHandlers(deps: FactoryRpcDeps) {
     },
 
     async "models.sync"() {
-      const { counts, defaultProfile, seededProfiles } = await syncCatalogFromRuntime(mam);
-      return {
-        synced: counts,
-        default_profile: defaultProfile
-          ? { id: defaultProfile.id, name: defaultProfile.name, assignments: defaultProfile.assignments.length }
-          : null,
-        seeded_profiles: seededProfiles,
-      };
+      try {
+        const { counts, defaultProfile, seededProfiles } = await syncCatalogFromRuntime(mam);
+        return {
+          synced: counts,
+          default_profile: defaultProfile
+            ? { id: defaultProfile.id, name: defaultProfile.name, assignments: defaultProfile.assignments.length }
+            : null,
+          seeded_profiles: seededProfiles,
+        };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        console.error("[opencode-factory] models.sync failed:", message);
+        return { error: message, synced: { models: 0, agents: 0 } };
+      }
     },
 
     async "agents.list"() {
@@ -209,11 +218,24 @@ export function createFactoryRpcHandlers(deps: FactoryRpcDeps) {
     },
 
     async "profiles.list"() {
-      const [profiles, applied] = await Promise.all([
+      const [profiles, legacyApplied, activeApplication, applications] = await Promise.all([
         mam.store.listProfiles(),
         mam.store.getAppliedProfile(mam.location),
+        mam.store.getActiveProfileApplication(deps.defaultProjectId),
+        query<Record<string, unknown>>(
+          `SELECT project_id, profile_id, location, scope, session_id, profile_revision, approval_id, applied_at
+           FROM factory_profile_applications
+           WHERE active
+           ORDER BY applied_at DESC
+           LIMIT 100`,
+        ),
       ]);
-      return { count: profiles.length, profiles, applied_profile_id: applied };
+      return {
+        count: profiles.length,
+        profiles,
+        applied_profile_id: legacyApplied ?? activeApplication?.profileId ?? null,
+        active_applications: applications.rows.map(serializeRow),
+      };
     },
 
     async "profiles.recommend"(input: Record<string, unknown>) {
@@ -281,6 +303,56 @@ export function createFactoryRpcHandlers(deps: FactoryRpcDeps) {
       return { saved: true, profile: saved, issues, unapplied };
     },
 
+    async "profiles.approval_request"(input: Record<string, unknown>) {
+      const profileId = asString(input.profile_id) || asString(input.id);
+      if (!profileId) throw new Error("Falta el id del perfil.");
+      const profile = await mam.store.getProfile(profileId);
+      if (!profile) throw new Error("El perfil no existe.");
+      const issues = await validateProfileInput(mam.store, {
+        id: profile.id,
+        name: profile.name,
+        description: profile.description,
+        mode: profile.mode,
+        isDefault: profile.isDefault,
+        policy: profile.policy,
+        assignments: profile.assignments,
+      });
+      if (issues.some((issue) => issue.severity === "error")) {
+        return { approved: false, issues, requires_fix: true };
+      }
+      const sessionId = asString(input.session_id);
+      const project = sessionId
+        ? await deps.resolveProject(sessionId)
+        : { projectId: asString(input.project_id) || deps.defaultProjectId, directory: "", name: "" };
+      const projectId = asString(input.project_id) || project.projectId;
+      const action = asString(input.action) === "profile.rollback" ? "profile.rollback" : "profile.apply";
+      const revision = profileRevision(profile);
+      const approval = await mam.store.createApproval({
+        action,
+        resource: profile.id,
+        scope: projectId,
+        version: revision,
+        status: "approved",
+        requestedBySession: "factory-ui",
+        approvedBySession: "factory-ui",
+        ttlSeconds: 300,
+        metadata: {
+          source: "authenticated-ui",
+          project_id: projectId,
+          session_id: sessionId || null,
+        },
+      });
+      return {
+        approved: true,
+        approval_id: approval.id,
+        action,
+        profile_id: profile.id,
+        project_id: projectId,
+        profile_revision: revision,
+        expires_at: approval.expiresAt,
+      };
+    },
+
     async "profiles.apply"(input: Record<string, unknown>) {
       const id = asString(input.id);
       if (!id) throw new Error("Falta el id del perfil.");
@@ -298,26 +370,62 @@ export function createFactoryRpcHandlers(deps: FactoryRpcDeps) {
       if (issues.some((issue) => issue.severity === "error")) {
         return { applied: false, issues, requires_fix: true };
       }
+      const sessionId = asString(input.session_id);
+      const project = sessionId
+        ? await deps.resolveProject(sessionId)
+        : { projectId: asString(input.project_id) || deps.defaultProjectId, directory: "", name: "" };
+      const projectId = asString(input.project_id) || project.projectId;
+      const revision = profileRevision(profile);
       if (input.confirmed !== true) {
         return {
           applied: false,
           requires_confirmation: true,
+          requires_approval: true,
+          project_id: projectId,
+          profile_revision: revision,
           profile: { id: profile.id, name: profile.name, assignments: profile.assignments },
           issues,
         };
       }
+      const approvalId = asString(input.approval_id);
+      if (!approvalId) {
+        throw new Error("Falta approval_id. La UI debe solicitar una aprobación de un solo uso antes de aplicar.");
+      }
+      const approval = await mam.store.getApproval(approvalId);
+      if (
+        !approval ||
+        approval.action !== "profile.apply" ||
+        approval.resource !== profile.id ||
+        approval.scope !== projectId ||
+        approval.version !== revision ||
+        approval.status !== "approved"
+      ) {
+        throw new Error("La aprobación no corresponde a este perfil, proyecto o revisión, o ya no es válida.");
+      }
+      const consumed = await mam.store.consumeApproval(approvalId, "factory-ui");
+      if (!consumed) throw new Error("La aprobación ya se usó, caducó o fue revocada.");
       const result = await applyProfileFromStore(mam, profile, {
+        projectId,
+        projectDirectory: project.directory || undefined,
         makeDefault: input.make_default === true,
-        sessionId: asString(input.session_id) || undefined,
+        sessionId: sessionId || undefined,
+        approvalId,
       });
       await mam.store.audit("profile.apply", profile.id, {
         name: profile.name,
         makeDefault: input.make_default === true,
-        sessionId: asString(input.session_id) || null,
+        projectId,
+        sessionId: sessionId || null,
         assignments: profile.assignments.length,
+        profileRevision: revision,
+        approvalId,
       });
       return {
         applied: true,
+        scope: "project",
+        project_id: projectId,
+        profile_revision: revision,
+        approval_id: approvalId,
         profile: {
           id: profile.id,
           name: profile.name,
@@ -549,6 +657,29 @@ export function createFactoryRpcHandlers(deps: FactoryRpcDeps) {
         offset: asNumber(input.offset, 0),
       });
       return { project_id: project, count: executions.length, executions };
+    },
+
+    async "quota.status"(input: Record<string, unknown>) {
+      const providerId = asString(input.provider_id) || undefined;
+      const windows = await mam.store.listQuotaWindows(providerId, asNumber(input.limit, 20));
+      return {
+        provider_id: providerId ?? null,
+        windows,
+        disclaimer:
+          "Cuota estimada a partir de tokens ponderados y errores 429; no es un saldo oficial del proveedor.",
+      };
+    },
+
+    /**
+     * Runtimes (OpenCode/Claude Code/Codex), cuota estimada y tareas aparcadas
+     * de la cola multi-runtime. Solo lectura: no reanuda ni reasigna.
+     */
+    async "runtime.status"(input: Record<string, unknown>) {
+      const store = createPgRtStore({
+        query: query as unknown as PgPoolLike["query"],
+        connect: () => Promise.reject(new Error("runtime.status es de solo lectura")),
+      });
+      return statusSnapshot(store, asString(input.project_path) || null, new Date());
     },
 
     async "models.history"(input: Record<string, unknown>) {

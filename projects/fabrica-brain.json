@@ -1,0 +1,42 @@
+{
+  "integrationBranch": "factory/integration/fabrica-brain",
+  "baseBranch": "factory/integration/fabrica-brain",
+  "noTocar": [
+    ".env",
+    ".env.*",
+    "opencode.json",
+    "opencode.jsonc",
+    "plugins/opencode-memory/config.json",
+    "plugins/opencode-memory/config.local.json",
+    "secrets/**",
+    "service.json",
+    "context7-token",
+    "backups/**"
+  ],
+  "gates": [
+    {
+      "name": "deps",
+      "command": "npm --prefix plugins/factory ci --no-audit --no-fund >/dev/null && npm --prefix ui ci --no-audit --no-fund >/dev/null"
+    },
+    {
+      "name": "typecheck",
+      "command": "plugins/factory/node_modules/.bin/tsc -p plugins/factory/tsconfig.json && (cd ui && node_modules/.bin/tsc --noEmit)"
+    },
+    {
+      "name": "test",
+      "command": "npm --prefix plugins/factory test && (cd ui && node_modules/.bin/vitest run)"
+    },
+    {
+      "name": "build",
+      "command": "cd ui && node_modules/.bin/vite build"
+    },
+    {
+      "name": "semgrep",
+      "command": "semgrep scan --baseline-commit \"$FACTORY_BASE_REF\" --metrics=off --error --quiet --config ~/.config/opencode/plugins/factory/rules/packs/javascript.yml plugins tools ui/src"
+    },
+    {
+      "name": "osv-informativo",
+      "command": "osv-scanner scan source -L plugins/factory/package-lock.json -L ui/package-lock.json 2>&1 | tail -15 || true"
+    }
+  ]
+}

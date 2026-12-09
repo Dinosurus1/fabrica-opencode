@@ -21,7 +21,7 @@ ALTER TABLE review_runs
 
 ALTER TABLE review_runs
   ADD CONSTRAINT review_runs_cost_source_check
-  CHECK (cost_source IN ('provider', 'catalog', 'unknown'));
+  CHECK (cost_source IN ('provider', 'catalog', 'subscription', 'free', 'local', 'unknown'));
 
 INSERT INTO factory_meta (key, value, updated_at)
 VALUES ('schema_version', '3'::jsonb, now())

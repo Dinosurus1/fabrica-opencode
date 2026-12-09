@@ -62,10 +62,11 @@ export async function calibrateReservePlan(
   input: CalibrateInput,
 ): Promise<ReservePlan> {
   const price = await store.modelPrice(input.providerId, input.modelId);
+  const usageBased = price?.pricingKind !== "subscription" && price?.pricingKind !== "local";
   const history = await store.executionPercentile(input.role, input.difficulty, 0.9);
   const hasHistory = history.runs >= 5 && (history.p90WeightedTokens ?? 0) > 0;
 
-  if (price) {
+  if (price && usageBased) {
     const rawTokens =
       typeof input.assignmentTokenBudget === "number" && input.assignmentTokenBudget > 0
         ? input.assignmentTokenBudget
@@ -83,6 +84,7 @@ export async function calibrateReservePlan(
       cacheRead: price.cacheRead ?? 0,
       cacheWrite: price.cacheWrite ?? 0,
       basis: "tabla versionada",
+      pricingKind: price.pricingKind ?? "metered",
     });
     const costUsd =
       typeof input.assignmentMaxCostUsd === "number" && input.assignmentMaxCostUsd >= 0

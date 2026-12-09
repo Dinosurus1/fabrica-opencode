@@ -808,12 +808,23 @@ export function SessionsPage() {
   });
 
   const applyProfile = useMutation({
-    mutationFn: (id: string) =>
-      rpc<{ applied: boolean; warnings?: string[]; session_updated?: boolean }>(
-        "profiles.apply",
-        { id, confirmed: true, session_id: selectedId },
+    mutationFn: async (id: string) => {
+      const approval = await rpc<{ approved: boolean; approval_id?: string; issues?: Array<{ message: string }> }>(
+        "profiles.approval_request",
+        { profile_id: id, session_id: selectedId },
         directory,
-      ),
+      );
+      if (!approval.approved || !approval.approval_id) {
+        throw new Error(
+          approval.issues?.map((issue) => issue.message).join(" · ") ?? "La aprobación del perfil no fue concedida.",
+        );
+      }
+      return rpc<{ applied: boolean; warnings?: string[]; session_updated?: boolean }>(
+        "profiles.apply",
+        { id, confirmed: true, session_id: selectedId, approval_id: approval.approval_id },
+        directory,
+      );
+    },
     onSuccess: (result, id) => {
       if (!result.applied) {
         setProfileId(profiles.data?.applied_profile_id ?? "");
@@ -823,7 +834,7 @@ export function SessionsPage() {
       const name = profiles.data?.profiles.find((item) => item.id === id)?.name ?? "perfil";
       const warnings = result.warnings?.length ? ` Avisos: ${result.warnings.join(" ")}` : "";
       setNotice(
-        `Perfil «${name}» aplicado a los agentes${result.session_updated ? " y a esta sesión" : ""}.${warnings}`,
+        `Perfil «${name}» aplicado al proyecto${result.session_updated ? " y a esta sesión" : ""}.${warnings}`,
       );
       void queryClient.invalidateQueries({ queryKey: ["factory", "profiles"] });
       void queryClient.invalidateQueries({ queryKey: ["factory", "profile"] });
