@@ -7,7 +7,7 @@
  * `fabrica` (sin argumentos) abre el menú interactivo.
  */
 
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
@@ -74,6 +74,7 @@ import {
   rechazar,
 } from "./skills.js";
 import { deDueno, duenoFile, guardarDueno, nombreDueno } from "./dueno.js";
+import { anotarRelevo, encabezadoRelevo, excluirTrasLimite, vigilarLimite, type LimiteDetectado } from "./relevo.js";
 
 export const COMANDOS_ENTRADA = ["fabrica", "proyectos", "registrar", "entrar", "chats", "skills", "prompt-gemini", "estado", "cerrar", "memoria", "agentes", "dueno"] as const;
 
@@ -110,7 +111,9 @@ export const HELP_ENTRADA = `Entrada (sin base de datos):
                                       FACTORY_OWNER lo cambia para una sesión)
   (entrar --swarm | --boost: modos multiagente de Gemini. swarm = trabajo largo pero no complejo;
    boost = tarea compleja pero no tan larga. Experimentales y gastan mucho cupo.
-   Al salir del agente, la entrada pregunta si hacer el cierre; --sin-cierre lo evita.)
+   Al salir del agente, la entrada pregunta si hacer el cierre; --sin-cierre lo evita.
+   Si el agente se queda sin cupo, la entrada lo cierra y abre al siguiente con un prompt de
+   relevo en la misma terminal; FACTORY_RELEVO=0 lo desactiva.)
   (proyecto = slug, nombre o ruta; registro en ~/.local/share/factory/proyectos)
 `;
 
@@ -231,6 +234,79 @@ function lanzar(argv: string[], cwd: string): number {
   return r.status ?? 1;
 }
 
+/** Aviso de escritorio (si hay notify-send); nunca falla. */
+function avisar(titulo: string, cuerpo: string): void {
+  try {
+    spawnSync("notify-send", ["-a", "Fábrica", titulo, cuerpo], { stdio: "ignore", timeout: 5_000 });
+  } catch {
+    // Sin entorno gráfico.
+  }
+}
+
+/**
+ * Lanza el agente en la terminal y vigila su cupo. Si se queda sin cupo, lo
+ * cierra (la sesión queda guardada y se puede retomar) y devuelve el límite.
+ */
+async function lanzarVigilado(
+  argv: string[],
+  cwd: string,
+  agente: AgenteId,
+  modelo: string | null,
+  env: NodeJS.ProcessEnv,
+): Promise<{ code: number; limite: LimiteDetectado | null }> {
+  if (env.FACTORY_RELEVO === "0") return { code: lanzar(argv, cwd), limite: null };
+  const child = spawn(argv[0]!, argv.slice(1), { cwd, stdio: "inherit", env });
+  // El agente maneja Ctrl-C; la entrada no debe morir con él.
+  const ignorar = () => undefined;
+  process.on("SIGINT", ignorar);
+  let limite: LimiteDetectado | null = null;
+  let matar: NodeJS.Timeout | null = null;
+  const ms = (name: string, def: number) => (Number(env[name]) > 0 ? Number(env[name]) : def);
+  const vigilancia = vigilarLimite({ agente, cwd, modelo, env, cadaMs: ms("FACTORY_RELEVO_CADA_MS", 5_000) }, (detectado) => {
+    limite = detectado;
+    avisar(`Fábrica · ${AGENTES[agente].nombre} sin cupo`, `${detectado.mensaje} — preparando el relevo`);
+    // Unos segundos para que el agente termine de escribir su transcript.
+    setTimeout(() => {
+      child.kill("SIGTERM");
+      matar = setTimeout(() => child.kill("SIGKILL"), 10_000);
+    }, ms("FACTORY_RELEVO_GRACIA_MS", 3_000));
+  });
+  try {
+    const code = await new Promise<number>((done, fail) => {
+      child.once("error", fail);
+      child.once("exit", (status) => done(status ?? 1));
+    });
+    return { code, limite };
+  } finally {
+    vigilancia.parar();
+    if (matar) clearTimeout(matar);
+    process.off("SIGINT", ignorar);
+    if (limite && process.stdout.isTTY) {
+      // Un TUI cerrado por señal puede dejar la terminal en modo crudo o en la pantalla alternativa.
+      spawnSync("stty", ["sane"], { stdio: "inherit" });
+      process.stdout.write("\x1b[?1049l\x1b[?25h\n");
+    }
+  }
+}
+
+/** Cuenta atrás cancelable: Enter sigue ya, «n» cancela; sin terminal, sigue. */
+async function cuentaAtras(texto: string, segundos: number): Promise<boolean> {
+  if (!process.stdin.isTTY) return true;
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), segundos * 1_000);
+  try {
+    const r = await rl.question(`${texto}: `, { signal: ac.signal });
+    return !/^n/i.test(r.trim());
+  } catch {
+    process.stdout.write("\n");
+    return true;
+  } finally {
+    clearTimeout(timer);
+    rl.close();
+  }
+}
+
 interface EntrarOpts {
   agente?: AgenteId;
   modo: Modo;
@@ -241,6 +317,10 @@ interface EntrarOpts {
   modoGemini?: ModoGemini | null;
   /** No preguntar por el cierre al salir del agente. */
   sinCierre?: boolean;
+  /** Relevo automático: el agente anterior se quedó sin cupo. */
+  relevoDe?: LimiteDetectado | null;
+  /** Agentes ya agotados en esta cadena de relevos. */
+  excluir?: AgenteId[];
 }
 
 export async function entrar(proyecto: Proyecto, opts: EntrarOpts, env: NodeJS.ProcessEnv, cuota: CuotaAntigravity[]): Promise<number> {
@@ -277,14 +357,40 @@ export async function entrar(proyecto: Proyecto, opts: EntrarOpts, env: NodeJS.P
   const globales = leerEstadoSkills(env).global;
   const agyProj = agente === "antigravity" ? (proyecto.antigravityProyecto ?? proyectoAntigravity(proyecto.ruta, env)) : null;
   const brain = { perfil: perfil(env), memoria: memoriaAgente(agente, env), conjunta: memoriaConjunta(env) };
-  const inicial = conModoGemini(contextoInicial(proyecto, relevo, globales, brain, env), opts.modoGemini, agente);
+  const base = contextoInicial(proyecto, relevo, globales, brain, env);
+  const inicial = conModoGemini(opts.relevoDe ? `${encabezadoRelevo(opts.relevoDe)}\n${base}` : base, opts.modoGemini, agente);
   const l = lanzamiento(proyecto, agente, modo, inicial, { chat, modelo, antigravityProyecto: agyProj, cwd: cwdChat });
   if (opts.dryRun) {
     console.log(JSON.stringify(l, null, 2));
     return 0;
   }
   console.error(`Abriendo ${AGENTES[agente].nombre} en ${proyecto.ruta}${chat ? ` (chat ${chat})` : ""}…`);
-  const code = lanzar(l.argv, l.cwd);
+  const { code, limite } = await lanzarVigilado(l.argv, l.cwd, agente, modelo, env);
+  if (limite) {
+    // Sin cupo no hay cierre posible con este agente: se pasa el testigo.
+    const excluir = excluirTrasLimite(limite, modelo, proyecto.cliente, opts.excluir ?? []);
+    const cuotaNueva = agente === "antigravity" || !excluir.includes("antigravity") ? await leerUsoAntigravity(env).catch(() => cuota) : cuota;
+    const siguiente = elegirAgente(cuotaNueva, env, excluir);
+    console.error(`\n⚠ ${AGENTES[agente].nombre} sin cupo: ${limite.mensaje}`);
+    if (!siguiente) {
+      anotarRelevo({ proyecto: proyecto.ruta, de: limite, a: null, modelo: null }, env);
+      avisar("Fábrica · sin relevo", "Ningún otro agente tiene cupo. La sesión quedó guardada.");
+      console.error("Ningún otro agente instalado y activo tiene cupo. La sesión quedó guardada: retómala con «continuar» cuando se renueve.");
+      return code;
+    }
+    const nombre = `${AGENTES[siguiente.agente].nombre}${siguiente.modelo ? ` (${siguiente.modelo})` : ""}`;
+    if (!(await cuentaAtras(`Relevo a ${nombre} en 10 s · Enter = ahora · n = cancelar`, 10))) {
+      console.error("Relevo cancelado. La sesión quedó guardada.");
+      return code;
+    }
+    anotarRelevo({ proyecto: proyecto.ruta, de: limite, a: siguiente.agente, modelo: siguiente.modelo }, env);
+    return entrar(
+      proyecto,
+      { ...opts, agente: siguiente.agente, modelo: siguiente.modelo, modo: "nuevo", chat: null, modoGemini: null, relevoDe: limite, excluir },
+      env,
+      cuotaNueva,
+    );
+  }
   if (!opts.sinCierre && process.stdin.isTTY) {
     const rl = createInterface({ input: process.stdin, output: process.stdout });
     const r = (await rl.question(`\n¿Cierre de sesión con ${AGENTES[agente].nombre}? Balance de memoria y skills (s/N): `)).trim();

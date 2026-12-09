@@ -118,6 +118,29 @@ cuando vuelva el cupo o en la app de Gemini.
 - Se guarda en `~/.local/share/factory/agentes.json` (fuera de git).
   `FACTORY_ENTRADA_ORDEN` cambia el orden solo para una sesión.
 
+## Relevo automático cuando un agente se queda sin cupo
+
+Mientras el agente trabaja, `fabrica` vigila su cupo: el transcript de Claude
+Code (`~/.claude/projects/…`) y de Codex (`~/.codex/sessions/…`), y el cupo
+oficial de Antigravity (`agy usage`, cada 2 min). Solo cuenta el error de cupo
+que registra el propio CLI, no un texto que hable de límites.
+
+Al detectarlo:
+
+1. Avisa en el escritorio y cierra la sesión agotada (queda guardada: se puede
+   retomar con «continuar» cuando se renueve).
+2. Elige al siguiente agente activo con cupo, en el orden de `factory agentes`
+   (Antigravity con Gemini agotado pasa antes a su modelo de respaldo; un
+   proyecto cliente nunca va a OpenCode).
+3. Tras una cuenta atrás de 10 s (Enter = ahora, `n` = cancelar), lo abre en la
+   misma terminal con un prompt de relevo: quién se quedó sin cupo, cuándo se
+   renueva y dónde está su transcript, para seguir con el siguiente paso sin
+   repetir trabajo.
+
+Cada relevo queda en `~/.local/share/factory/relevos.jsonl` (sin contenido de
+la sesión). `FACTORY_RELEVO=0` lo desactiva. OpenCode no se vigila: DeepSeek se
+paga por uso y los modelos gratuitos no tienen cupo que agotar.
+
 ## Modos multiagente de Gemini
 
 - `factory entrar <p> --swarm`: trabajo largo pero no complejo; varios
