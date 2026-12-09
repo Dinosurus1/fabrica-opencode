@@ -527,3 +527,18 @@ test("integración: si la tarea cambia durante las compuertas o se revoca el per
     w.cleanup();
   }
 });
+
+test("avisos: con toda la cola en pausa no se avisa de proyectos sin avanzar", async () => {
+  const w = world();
+  try {
+    await w.orchestrator(w.repos.a).enqueue(task("quieta"));
+    await w.store.setQueuePaused(true, "pausa inicial");
+    const later = new Date(Date.now() + 13 * 3_600_000);
+    assert.deepEqual(await w.service(ownerId(), { now: () => later }).watch(), []);
+    await w.store.setQueuePaused(false, null);
+    const sent = await w.service(ownerId(), { now: () => later }).watch();
+    assert.match(sent[0]?.title ?? "", /sin avanzar/);
+  } finally {
+    w.cleanup();
+  }
+});

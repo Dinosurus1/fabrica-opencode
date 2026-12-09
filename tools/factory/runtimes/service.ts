@@ -490,6 +490,8 @@ export class QueueService {
       await this.deps.notify?.(title, body).catch(() => undefined);
     };
     const now = this.now().getTime();
+    // Con toda la cola en pausa, que nada avance es lo esperado: no se avisa de atascos.
+    const globalPause = (await this.deps.store.getQueuePaused()).paused;
     const projects = new Map((await this.deps.store.listQueueProjects()).map((p) => [p.projectPath, p] as const));
     for (const path of this.watched) if (!projects.has(path)) projects.set(path, await this.deps.store.getQueueProject(path));
     for (const [path, project] of projects) {
@@ -509,7 +511,7 @@ export class QueueService {
         const first = state.blocked[0]!;
         await say(`blocked:${path}`, ids, `Fábrica · ${name}: ${state.blocked.length} bloqueada(s)`, `${first.title}${first.reason ? ` — ${first.reason}` : ""}`);
       }
-      if (!project.paused && state.lastEventAt && now - state.lastEventAt.getTime() > this.timing.stuckMs) {
+      if (!globalPause && !project.paused && state.lastEventAt && now - state.lastEventAt.getTime() > this.timing.stuckMs) {
         const hours = Math.round((now - state.lastEventAt.getTime()) / 3_600_000);
         await say(`stuck:${path}`, state.lastEventAt.toISOString(), `Fábrica · ${name} sin avanzar`, `${state.open} tareas abiertas y nada nuevo en ${hours} h.`);
       }
