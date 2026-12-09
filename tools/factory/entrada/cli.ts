@@ -777,7 +777,11 @@ export async function mainEntrada(argv: string[], contracts: string | null = nul
   if (cmd === "agentes") return cmdAgentes(a, env);
   if (cmd === "dueno") {
     const nombre = a.pos.slice(1).join(" ").trim();
-    if (nombre) console.log(`Guardado en ${guardarDueno(nombre, env)}: ${nombreDueno(env)}`);
+    if (nombre) {
+      const file = guardarDueno(nombre, env);
+      console.log(`Guardado en ${file}: ${nombreDueno({ ...env, FACTORY_OWNER: "" })}`);
+      if (env.FACTORY_OWNER?.trim()) console.log(`En esta sesión manda FACTORY_OWNER=${nombreDueno(env)}.`);
+    }
     else console.log(nombreDueno(env) ?? `Sin nombre: los prompts dicen «el dueño». Fíjalo con factory dueno <nombre> (${duenoFile(env) ?? "sin HOME"}).`);
     return 0;
   }

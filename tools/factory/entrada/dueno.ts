@@ -23,7 +23,8 @@ function limpiar(valor: string): string | null {
 
 /** El nombre configurado, o `null` si no hay ninguno. */
 export function nombreDueno(env: NodeJS.ProcessEnv = process.env): string | null {
-  if (env.FACTORY_OWNER) return limpiar(env.FACTORY_OWNER);
+  const sesion = env.FACTORY_OWNER ? limpiar(env.FACTORY_OWNER) : null;
+  if (sesion) return sesion;
   const file = duenoFile(env);
   if (!file || !existsSync(file)) return null;
   return limpiar(readFileSync(file, "utf8"));

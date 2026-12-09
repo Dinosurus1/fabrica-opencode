@@ -228,7 +228,8 @@ export function contenidoSkill(s: SkillPropia, agente: AgenteId, proyecto: strin
     `name: ${s.nombre}`,
     `description: "${descripcion}"`,
     "metadata:",
-    `  origen: "creada por ${agente}${proyecto ? ` en ${proyecto}` : ""} el ${ahora.toISOString().slice(0, 10)}; aprobada por ${dueno(env)}"`,
+    // JSON es un escalar YAML válido: el nombre del dueño puede llevar comillas.
+    `  origen: ${JSON.stringify(`creada por ${agente}${proyecto ? ` en ${proyecto}` : ""} el ${ahora.toISOString().slice(0, 10)}; aprobada por ${dueno(env)}`)}`,
     "---",
     "",
     s.cuerpo.trim(),

@@ -394,6 +394,7 @@ test("brain: validación de skills y paquete según ámbito", () => {
   assert.equal(packDeSkill({ ...ok, ambito: "global" }, "rio"), "propias");
   assert.match(contenidoSkill(ok, "antigravity", "rio", new Date("2026-12-08T00:00:00Z"), { FACTORY_OWNER: "Ana" } as NodeJS.ProcessEnv), /origen: "creada por antigravity en rio el 2026-12-08; aprobada por Ana"/);
   assert.match(contenidoSkill(ok, "antigravity", null, new Date("2026-12-08T00:00:00Z"), {} as NodeJS.ProcessEnv), /aprobada por el dueño"/);
+  assert.match(contenidoSkill(ok, "antigravity", null, new Date("2026-12-08T00:00:00Z"), { FACTORY_OWNER: 'Ana "Luz"' } as NodeJS.ProcessEnv), /origen: "creada por antigravity el 2026-12-08; aprobada por Ana \\"Luz\\""/);
   const { env, skills } = entornoBrain();
   assert.equal(asegurarPack("propias-rio", "x", env), true);
   assert.equal(asegurarPack("propias-rio", "x", env), false);
@@ -498,6 +499,7 @@ test("dueño: FACTORY_OWNER, archivo local y genérico", () => {
   assert.equal(nombreDueno(env), "Ana María");
   assert.equal(deDueno(env), "de Ana María");
   assert.equal(nombreDueno({ ...env, FACTORY_OWNER: "Luis" }), "Luis");
+  assert.equal(nombreDueno({ ...env, FACTORY_OWNER: "   " }), "Ana María");
   assert.throws(() => guardarDueno("   ", env), /vacío/);
   assert.equal(nombreDueno({ FACTORY_OWNER: "x".repeat(80) } as NodeJS.ProcessEnv)?.length, 60);
 });

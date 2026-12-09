@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# Comprueba que un árbol de la fábrica se puede publicar sin datos privados.
+# Comprueba que la fábrica se puede publicar sin datos privados.
 #
 #   factory-check-publico [<ref>]            revisa el árbol de <ref> (HEAD por defecto)
 #   factory-check-publico --dir <carpeta>    revisa una carpeta tal cual
-#   factory-check-publico --historial <rango de git log>
-#                                            revisa autores, mensajes y líneas añadidas
-#                                            de esos commits (p. ej. origin/main..HEAD)
+#   factory-check-publico --historial <args de git log>
+#                                            revisa autores, mensajes, rutas y líneas
+#                                            añadidas de esos commits (p. ej. origin/main..HEAD)
+#   factory-check-publico --etiqueta <ref>   revisa el mensaje y el autor de una etiqueta anotada
 #   factory-check-publico --instalar-hook [<repo>]
 #                                            instala un pre-push que revisa el árbol y el
-#                                            historial de cada ref enviada
+#                                            historial de todo lo que el remoto aún no tiene
 #
 # Revisa: secretos (gitleaks), una lista negra local de nombres privados,
 # rutas absolutas del home, symlinks y rutas que nunca se publican. En el
@@ -22,79 +23,144 @@
 set -euo pipefail
 
 lista="${FACTORY_PRIVADO:-${XDG_CONFIG_HOME:-$HOME/.config}/factory/privado.txt}"
+# Rutas que nunca se publican: proyectos y contratos de clientes, memoria privada y secretos locales.
+prohibidas='^(docs/projects/(?!fabrica-brain/)|projects/(?!fabrica-brain\.json$)[^/]+\.json$|plugins/opencode-memory/|\.factory/tasks/|(.*/)?\.env(\.(?!example$)[^/]*)?$|.*\.local\.md$|.*\.(pem|key|p12)$|(.*/)?(service|credentials)\.json$)'
 
-uso() { sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+uso() { sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+error() { echo "factory-check-publico: $1" >&2; exit 2; }
 
-patrones_privados() { [[ -r "$lista" ]] && grep -vE '^\s*(#|$)' "$lista" || true; }
+hallazgos=0
+fallo() { echo "✗ $1"; hallazgos=$((hallazgos + 1)); }
+mostrar() { cut -c1-200 | head -40 | sed 's/^/    /'; }
 
-# Commits que se van a publicar: quién los firma, qué dicen y qué añaden.
-revisar_historial() {
-  local hallazgos=0 patrones meta parches salida
-  git rev-list --quiet "$@" >/dev/null 2>&1 || { echo "Rango no válido: $*" >&2; exit 2; }
-  echo "Revisando el historial: $* ($(git rev-list --count "$@") commits)"
-  patrones="$(patrones_privados)"
-  meta="$(git log --format='%h autor: %an <%ae> · committer: %cn <%ce>%n%h mensaje: %B' "$@")"
-  parches="$(git log -p --format='commit %h' "$@" | awk '/^commit /{c=$2} /^\+/ && !/^\+\+\+ /{print c": "$0}')"
-  if [[ -n "$patrones" ]]; then
-    if salida="$(printf '%s\n' "$meta" | grep -iE -f <(printf '%s\n' "$patrones"))"; then
-      echo "✗ autores, correos o mensajes con datos privados:"; printf '%s\n' "$salida" | cut -c1-200 | head -40 | sed 's/^/    /'
-      hallazgos=$((hallazgos + 1))
-    fi
-    if salida="$(printf '%s\n' "$parches" | grep -iE -f <(printf '%s\n' "$patrones"))"; then
-      echo "✗ líneas añadidas con nombres de la lista negra:"; printf '%s\n' "$salida" | cut -c1-200 | head -40 | sed 's/^/    /'
-      hallazgos=$((hallazgos + 1))
-    fi
-  else
-    echo "! Sin lista negra en $lista: no se buscan nombres privados."
+# grep distinguiendo «sin coincidencias» (1) de un error (≥ 2, p. ej. una
+# expresión inválida): un error nunca puede pasar por «limpio».
+RESULTADO=""
+coincide() { # <texto> <args de grep…>
+  local texto="$1" rc=0; shift
+  RESULTADO="$(printf '%s\n' "$texto" | grep "$@")" || rc=$?
+  ((rc <= 1)) || error "grep falló (código $rc). ¿Hay una expresión inválida en $lista?"
+  return "$rc"
+}
+coincide_en_dir() { # <carpeta> <args de grep…>
+  local carpeta="$1" rc=0; shift
+  RESULTADO="$(grep -rI --exclude-dir=.git --exclude=.git "$@" "$carpeta")" || rc=$?
+  ((rc <= 1)) || error "grep falló (código $rc) en $carpeta. ¿Hay una expresión inválida en $lista?"
+  return "$rc"
+}
+
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/factory-publico.XXXXXX")"
+limpiar() { rm -rf -- "$tmp"; }
+trap limpiar EXIT
+
+PATRONES=""
+LISTA="$tmp/patrones"
+cargar_lista() {
+  if [[ ! -r "$lista" ]]; then
+    echo "! Sin lista negra en $lista: no se buscan nombres de clientes ni de proyectos privados."
+    return
   fi
-  if [[ -n "${HOME:-}" && "$HOME" != "/" ]] && salida="$(printf '%s\n' "$parches" | grep -F "$HOME/")"; then
-    echo "✗ líneas añadidas con rutas de $HOME:"; printf '%s\n' "$salida" | cut -c1-200 | head -40 | sed 's/^/    /'
-    hallazgos=$((hallazgos + 1))
-  fi
-  if command -v gitleaks >/dev/null 2>&1; then
-    if ! salida="$(gitleaks git . --no-banner --redact --exit-code 1 --log-opts="$*" 2>&1)"; then
-      echo "✗ gitleaks encontró posibles secretos en el historial:"; printf '%s\n' "$salida" | grep -E 'Finding|RuleID|Commit|File' | head -40 | sed 's/^/    /'
-      hallazgos=$((hallazgos + 1))
-    fi
-  else
-    echo "✗ gitleaks no está instalado."; hallazgos=$((hallazgos + 1))
-  fi
-  if ((hallazgos)); then echo "Historial no publicable: $hallazgos tipo(s) de hallazgo."; exit 1; fi
-  echo "✓ Historial publicable."
-  exit 0
+  PATRONES="$(grep -vE '^\s*(#|$)' "$lista" || true)"
+  [[ -z "$PATRONES" ]] && return
+  printf '%s\n' "$PATRONES" >"$LISTA"
+  local rc=0
+  grep -iE -f "$LISTA" /dev/null >/dev/null 2>&1 || rc=$?
+  ((rc <= 1)) || error "la lista negra $lista tiene una expresión inválida."
+}
+
+cerrar() {
+  local que="$1"
+  if ((hallazgos)); then echo "$que no publicable: $hallazgos tipo(s) de hallazgo."; exit 1; fi
 }
 
 instalar_hook() {
-  local repo="${1:-.}" git_dir hook script
-  git_dir="$(git -C "$repo" rev-parse --absolute-git-dir)" || exit 2
-  hook="$git_dir/hooks/pre-push"
+  local repo="${1:-.}" hook script tmp_hook
+  hook="$(git -C "$repo" rev-parse --path-format=absolute --git-path hooks/pre-push)" || exit 2
   script="$(readlink -f "${BASH_SOURCE[0]}")"
+  [[ -L "$hook" ]] && error "$hook es un enlace simbólico; no lo toco."
   if [[ -e "$hook" ]] && ! grep -q 'factory-check-publico' "$hook"; then
-    echo "Ya hay un pre-push en $hook que no es de la fábrica; no lo sustituyo." >&2
-    exit 2
+    error "ya hay un pre-push en $hook que no es de la fábrica; no lo sustituyo."
   fi
   mkdir -p "$(dirname "$hook")"
-  cat >"$hook" <<EOF
-#!/usr/bin/env bash
-# factory-check-publico: no deja publicar un árbol ni un historial con datos privados.
-set -euo pipefail
-remoto="\$1"
-while read -r _ local_sha _ remote_sha; do
-  [[ "\$local_sha" =~ ^0+\$ ]] && continue
-  "$script" "\$local_sha" || { echo "pre-push: el árbol de \$local_sha no es publicable (ver arriba)." >&2; exit 1; }
-  # Solo lo que el remoto aún no tiene en ninguna rama.
-  if [[ ! "\$remote_sha" =~ ^0+\$ ]] && git cat-file -e "\$remote_sha^{commit}" 2>/dev/null; then
-    rango=("\$local_sha" --not "\$remote_sha" --remotes="\$remoto")
-  else
-    rango=("\$local_sha" --not --remotes="\$remoto")
+  tmp_hook="$hook.factory.$$"
+  {
+    printf '#!/usr/bin/env bash\n# factory-check-publico: no deja publicar un árbol ni un historial con datos privados.\nset -euo pipefail\nscript=%q\n' "$script"
+    cat <<'EOF'
+remoto="$1"
+url="${2:-$1}"
+fallo() { echo "pre-push: $1" >&2; exit 1; }
+# Lo que el remoto ya tiene, consultado en vivo (las refs remotas locales pueden estar obsoletas).
+publicados="$(git ls-remote "$url" </dev/null)" || fallo "no pude consultar $remoto para saber qué ya está publicado."
+excluir=()
+while read -r sha _; do
+  if [[ -n "$sha" ]] && git cat-file -e "$sha^{commit}" 2>/dev/null; then excluir+=("^$sha"); fi
+done <<<"$publicados"
+while read -r _ local_sha _ _; do
+  if [[ "$local_sha" =~ ^0+$ ]]; then continue; fi
+  "$script" "$local_sha" </dev/null || fallo "el árbol de $local_sha no es publicable (ver arriba)."
+  if [[ "$(git cat-file -t "$local_sha")" == tag ]]; then
+    "$script" --etiqueta "$local_sha" </dev/null || fallo "la etiqueta $local_sha no es publicable (ver arriba)."
   fi
-  [[ -z "\$(git rev-list "\${rango[@]}" | head -1)" ]] && continue
-  "$script" --historial "\${rango[@]}" || { echo "pre-push: el historial de \$local_sha no es publicable (ver arriba)." >&2; exit 1; }
+  n="$(git rev-list --count "$local_sha" "${excluir[@]}")" || fallo "no pude calcular los commits nuevos de $local_sha."
+  if ((n == 0)); then continue; fi
+  "$script" --historial "$local_sha" "${excluir[@]}" </dev/null || fallo "el historial de $local_sha no es publicable (ver arriba)."
 done
 EOF
-  chmod 755 "$hook"
+  } >"$tmp_hook"
+  chmod 755 "$tmp_hook"
+  mv -f "$tmp_hook" "$hook"
   echo "pre-push instalado en $hook"
   [[ -r "$lista" ]] || echo "Aviso: falta la lista negra $lista (crea una expresión por línea)." >&2
+  exit 0
+}
+
+revisar_etiqueta() {
+  local ref="$1" texto
+  [[ "$(git cat-file -t "$ref" 2>/dev/null)" == tag ]] || error "no es una etiqueta anotada: $ref"
+  cargar_lista
+  texto="$(git cat-file tag "$ref")"
+  echo "Revisando la etiqueta $ref"
+  if [[ -n "$PATRONES" ]] && coincide "$texto" -iE -f "$LISTA"; then
+    fallo "la etiqueta contiene datos de la lista negra:"; printf '%s\n' "$RESULTADO" | mostrar
+  fi
+  cerrar "Etiqueta"
+  echo "✓ Etiqueta publicable."
+  exit 0
+}
+
+# Commits que se van a publicar: quién los firma, qué dicen, qué rutas tocan y qué añaden.
+revisar_historial() {
+  local meta rutas parches salida rc=0
+  git rev-list "$@" >/dev/null 2>&1 || error "rango no válido: $*"
+  echo "Revisando el historial: $(git rev-list --count "$@") commits"
+  cargar_lista
+  meta="$(git log --format='%h autor: %an <%ae> · committer: %cn <%ce>%n%h mensaje: %B' "$@")"
+  # --cc enseña lo que añade un merge por su cuenta; los commits fusionados ya van en el rango.
+  rutas="$(git log --format= --name-only --diff-merges=dense-combined "$@" | sort -u | grep . || true)"
+  parches="$(git log -p --diff-merges=dense-combined --format='commit %h' "$@" | awk '/^commit /{c=$2} /^\+/ && !/^\+\+\+ /{print c": "$0}')"
+  if [[ -n "$PATRONES" ]]; then
+    if coincide "$meta" -iE -f "$LISTA"; then fallo "autores, correos o mensajes con datos privados:"; printf '%s\n' "$RESULTADO" | mostrar; fi
+    if coincide "$rutas" -iE -f "$LISTA"; then fallo "rutas con nombres de la lista negra (aunque luego se borren):"; printf '%s\n' "$RESULTADO" | mostrar; fi
+    if coincide "$parches" -iE -f "$LISTA"; then fallo "líneas añadidas con nombres de la lista negra:"; printf '%s\n' "$RESULTADO" | mostrar; fi
+  fi
+  if coincide "$rutas" -P "$prohibidas"; then
+    fallo "el historial añade archivos que no se publican (aunque luego se borren):"; printf '%s\n' "$RESULTADO" | mostrar
+  fi
+  if [[ -n "${HOME:-}" && "$HOME" != "/" ]] && coincide "$parches" -F "$HOME/"; then
+    fallo "líneas añadidas con rutas de $HOME:"; printf '%s\n' "$RESULTADO" | mostrar
+  fi
+  if command -v gitleaks >/dev/null 2>&1; then
+    salida="$(gitleaks git . --no-banner --redact --exit-code 1 --log-opts="$*" 2>&1)" || rc=$?
+    if ((rc == 1)); then
+      fallo "gitleaks encontró posibles secretos en el historial:"; printf '%s\n' "$salida" | grep -E 'Finding|RuleID|Commit|File' | mostrar
+    elif ((rc != 0)); then
+      error "gitleaks falló (código $rc): $(printf '%s' "$salida" | tail -1)"
+    fi
+  else
+    fallo "gitleaks no está instalado: sin él no se puede certificar que no hay secretos."
+  fi
+  cerrar "Historial"
+  echo "✓ Historial publicable."
   exit 0
 }
 
@@ -104,81 +170,73 @@ case "${1:-}" in
   -h|--help) uso ;;
   --instalar-hook) instalar_hook "${2:-.}" ;;
   --historial) shift; [[ $# -gt 0 ]] || uso; revisar_historial "$@" ;;
+  --etiqueta) [[ -n "${2:-}" ]] || uso; revisar_etiqueta "$2" ;;
   --dir) [[ -n "${2:-}" && -d "$2" ]] || uso; dir="$(cd "$2" && pwd)" ;;
   "") ;;
+  -*) uso ;;
   *) objetivo="$1" ;;
 esac
 
-tmp=""
-limpiar() { [[ -n "$tmp" ]] && rm -rf -- "$tmp"; }
-trap limpiar EXIT
-
+archivos=""
+enlaces=""
 if [[ -z "$dir" ]]; then
-  git rev-parse --verify --quiet "$objetivo^{tree}" >/dev/null || { echo "No es una ref válida: $objetivo" >&2; exit 2; }
-  tmp="$(mktemp -d "${TMPDIR:-/tmp}/factory-publico.XXXXXX")"
-  git archive --format=tar "$objetivo" | tar -x -C "$tmp"
-  dir="$tmp"
+  git rev-parse --verify --quiet "$objetivo^{tree}" >/dev/null || error "no es una ref válida: $objetivo"
+  # Índice temporal + checkout-index: a diferencia de git archive, no omite
+  # los archivos marcados con export-ignore (el push sí los publica).
+  GIT_INDEX_FILE="$tmp/indice" git read-tree "$objetivo"
+  mkdir "$tmp/arbol"
+  GIT_INDEX_FILE="$tmp/indice" git checkout-index -a -f --prefix="$tmp/arbol/"
+  dir="$tmp/arbol"
+  archivos="$(git ls-tree -r --name-only "$objetivo")"
+  enlaces="$(git ls-tree -r "$objetivo" | awk -F'\t' '{split($1, m, " "); if (m[1] == "120000") print $2}')"
   etiqueta="$(git rev-parse --short "$objetivo") ($objetivo)"
 else
+  archivos="$(cd "$dir" && find . -path ./.git -prune -o \( -type f -o -type l \) -print | sed 's|^\./||')"
+  enlaces="$(cd "$dir" && find . -path ./.git -prune -o -type l -print | sed 's|^\./||')"
   etiqueta="$dir"
 fi
-
-hallazgos=0
-fallo() { echo "✗ $1"; hallazgos=$((hallazgos + 1)); }
-mostrar() { sed "s|^$dir/||" | cut -c1-200 | head -40 | sed 's/^/    /'; }
+quitar_prefijo() { sed "s|^$dir/||"; }
 
 echo "Revisando $etiqueta"
+cargar_lista
 
 # 1. Secretos.
 if command -v gitleaks >/dev/null 2>&1; then
-  if ! salida="$(gitleaks dir "$dir" --no-banner --redact --exit-code 1 2>&1)"; then
-    fallo "gitleaks encontró posibles secretos:"
-    printf '%s\n' "$salida" | grep -E 'Finding|RuleID|File|Line' | mostrar
+  rc=0
+  salida="$(gitleaks dir "$dir" --no-banner --redact --exit-code 1 2>&1)" || rc=$?
+  if ((rc == 1)); then
+    fallo "gitleaks encontró posibles secretos:"; printf '%s\n' "$salida" | grep -E 'Finding|RuleID|File|Line' | mostrar
+  elif ((rc != 0)); then
+    error "gitleaks falló (código $rc): $(printf '%s' "$salida" | tail -1)"
   fi
 else
   fallo "gitleaks no está instalado: sin él no se puede certificar que no hay secretos."
 fi
 
-# 2. Lista negra local.
-if [[ -r "$lista" ]]; then
-  patrones="$(grep -vE '^\s*(#|$)' "$lista" || true)"
-  if [[ -n "$patrones" ]]; then
-    if coincidencias="$(grep -rIinE --exclude-dir=.git --exclude=.git -f <(printf '%s\n' "$patrones") "$dir" 2>/dev/null)"; then
-      fallo "nombres de la lista negra ($lista):"
-      printf '%s\n' "$coincidencias" | mostrar
-    fi
-    if nombres="$(find "$dir" -mindepth 1 -path "$dir/.git" -prune -o -print | sed "s|^$dir/||" | grep -iE -f <(printf '%s\n' "$patrones"))"; then
-      fallo "rutas con nombres de la lista negra:"
-      printf '%s\n' "$nombres" | mostrar
-    fi
+# 2. Lista negra local, en contenido y en rutas.
+if [[ -n "$PATRONES" ]]; then
+  if coincide_en_dir "$dir" -inE -f "$LISTA"; then
+    fallo "nombres de la lista negra ($lista):"; printf '%s\n' "$RESULTADO" | quitar_prefijo | mostrar
   fi
-else
-  echo "! Sin lista negra en $lista: no se buscan nombres de clientes ni de proyectos privados."
+  if coincide "$archivos" -iE -f "$LISTA"; then
+    fallo "rutas con nombres de la lista negra:"; printf '%s\n' "$RESULTADO" | mostrar
+  fi
 fi
 
 # 3. Rutas absolutas del home de quien publica.
-if [[ -n "${HOME:-}" && "$HOME" != "/" ]]; then
-  if coincidencias="$(grep -rIn --exclude-dir=.git --exclude=.git -F "$HOME/" "$dir" 2>/dev/null)"; then
-    fallo "rutas absolutas de $HOME (usa ~/ o una variable):"
-    printf '%s\n' "$coincidencias" | mostrar
-  fi
+if [[ -n "${HOME:-}" && "$HOME" != "/" ]] && coincide_en_dir "$dir" -n -F "$HOME/"; then
+  fallo "rutas absolutas de $HOME (usa ~/ o una variable):"; printf '%s\n' "$RESULTADO" | quitar_prefijo | mostrar
 fi
 
 # 4. Symlinks (p. ej. node_modules enlazados).
-if enlaces="$(find "$dir" -path "$dir/.git" -prune -o -type l -print | grep .)"; then
-  fallo "symlinks en el árbol:"
-  printf '%s\n' "$enlaces" | mostrar
+if [[ -n "$enlaces" ]]; then
+  fallo "symlinks en el árbol:"; printf '%s\n' "$enlaces" | mostrar
 fi
 
 # 5. Rutas que nunca se publican.
-prohibidas='^(docs/projects/(?!fabrica-brain/)|projects/(?!fabrica-brain\.json$)[^/]+\.json$|plugins/opencode-memory/|\.factory/tasks/|(.*/)?\.env(\.(?!example$)[^/]*)?$|.*\.local\.md$|.*\.(pem|key|p12)$|(.*/)?(service|credentials)\.json$)'
-if malas="$(cd "$dir" && find . -path ./.git -prune -o -type f -print | sed 's|^\./||' | grep -P "$prohibidas")"; then
-  fallo "archivos que no se publican (clientes, memoria privada, secretos locales):"
-  printf '%s\n' "$malas" | mostrar
+if coincide "$archivos" -P "$prohibidas"; then
+  fallo "archivos que no se publican (clientes, memoria privada, secretos locales):"; printf '%s\n' "$RESULTADO" | mostrar
 fi
 
-if ((hallazgos)); then
-  echo "No publicable: $hallazgos tipo(s) de hallazgo."
-  exit 1
-fi
+cerrar "Árbol"
 echo "✓ Publicable: sin secretos, sin nombres privados, sin rutas del home ni symlinks."
