@@ -2,7 +2,7 @@
  * Persistencia de la capa multi-runtime: estado de cuota, cola de tareas,
  * claims de archivos y eventos.
  *
- * `createPgRtStore` usa PostgreSQL (migración 013). El claim es atómico:
+ * `createPgRtStore` usa PostgreSQL (migraciones 013 y 015). El claim es atómico:
  * transacción + `pg_advisory_xact_lock` por proyecto y comprobación de
  * solapamiento de globs con la misma función del planificador. Dos agentes
  * nunca reclaman archivos solapados a la vez.
@@ -14,6 +14,9 @@ import { randomUUID } from "node:crypto";
 import { anyGlobsOverlap } from "../paths.js";
 import type {
   Difficulty,
+  ProjectQueuePatch,
+  ProjectQueueState,
+  QueuePause,
   RtClaim,
   RtEvent,
   RtTask,
@@ -64,6 +67,7 @@ export interface ClaimInput {
   files: string[];
   /** Estados desde los que se permite reclamar. */
   fromStatuses: RtTaskStatus[];
+  owner?: string | null;
 }
 
 export type ClaimResult =
@@ -88,8 +92,38 @@ export interface RtStore {
   releaseClaim(taskId: string, reason: string): Promise<void>;
   activeClaim(taskId: string): Promise<RtClaim | null>;
   activeClaims(projectPath: string): Promise<RtClaim[]>;
+  listQueueProjects(): Promise<ProjectQueueState[]>;
+  getQueueProject(projectPath: string): Promise<ProjectQueueState>;
+  updateQueueProject(projectPath: string, patch: ProjectQueuePatch): Promise<ProjectQueueState>;
+  consumeIntegrationPermit(projectPath: string, now: Date): Promise<boolean>;
+  getQueuePaused(): Promise<QueuePause>;
+  setQueuePaused(paused: boolean, reason: string | null): Promise<void>;
+  heartbeat(owner: string): Promise<number>;
+  staleClaims(olderThan: Date): Promise<RtClaim[]>;
+  putServiceStatus(status: Record<string, unknown>): Promise<void>;
+  getServiceStatus(): Promise<Record<string, unknown> | null>;
+  nextWakeAt(): Promise<Date | null>;
   addEvent(event: RtEvent): Promise<void>;
   listEvents(taskId: string): Promise<StoredEvent[]>;
+}
+
+function defaultQueueProject(projectPath: string): ProjectQueueState {
+  return {
+    projectPath,
+    paused: false,
+    pausedReason: null,
+    priority: 100,
+    integrate: {
+      enabled: false,
+      until: null,
+      max: null,
+      count: 0,
+      scope: null,
+      grantedBy: null,
+      grantedAt: null,
+    },
+    updatedAt: new Date(0), // Sin fila persistida todavía.
+  };
 }
 
 export function branchFor(id: string): string {
@@ -185,6 +219,30 @@ function claimFromRow(row: Row): RtClaim {
     claimedAt: date(row.claimed_at) ?? new Date(),
     releasedAt: date(row.released_at),
     releaseReason: (row.release_reason as string | null) ?? null,
+    owner: (row.owner as string | null) ?? null,
+    attemptId: (row.attempt_id as string | null) ?? null,
+    heartbeatAt: date(row.heartbeat_at),
+  };
+}
+
+function projectFromRow(row: Row): ProjectQueueState {
+  const projectPath = String(row.project_path);
+  if (row.updated_at == null) return defaultQueueProject(projectPath);
+  return {
+    projectPath,
+    paused: row.paused === true,
+    pausedReason: (row.paused_reason as string | null) ?? null,
+    priority: Number(row.priority),
+    integrate: {
+      enabled: row.integrate_enabled === true,
+      until: date(row.integrate_until),
+      max: row.integrate_max == null ? null : Number(row.integrate_max),
+      count: Number(row.integrate_count),
+      scope: (row.integrate_scope as string | null) ?? null,
+      grantedBy: (row.integrate_granted_by as string | null) ?? null,
+      grantedAt: date(row.integrate_granted_at),
+    },
+    updatedAt: new Date(row.updated_at as string),
   };
 }
 
@@ -202,6 +260,19 @@ const PATCH_COLUMNS: Record<keyof TaskPatch, string> = {
 };
 
 export function createPgRtStore(pool: PgPoolLike): RtStore {
+  async function getMeta(key: string): Promise<Row | null> {
+    const { rows } = await pool.query<{ value: Row }>("SELECT value FROM factory_meta WHERE key = $1", [key]);
+    return rows[0]?.value ?? null;
+  }
+
+  async function putMeta(key: string, value: Row): Promise<void> {
+    await pool.query(
+      `INSERT INTO factory_meta (key, value, updated_at) VALUES ($1, $2::jsonb, now())
+       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at`,
+      [key, JSON.stringify(value)],
+    );
+  }
+
   const store: RtStore = {
     async getStates() {
       const { rows } = await pool.query("SELECT * FROM factory_runtime_state ORDER BY runtime, quota_group");
@@ -347,9 +418,13 @@ export function createPgRtStore(pool: PgPoolLike): RtStore {
           [input.taskId],
         );
         const { rows } = await client.query(
-          `INSERT INTO factory_rt_claims (task_id, project_path, runtime, worktree, files)
-           VALUES ($1,$2,$3,$4,$5) RETURNING *`,
-          [input.taskId, input.projectPath, input.runtime, input.worktree, input.files],
+          `INSERT INTO factory_rt_claims
+             (task_id, project_path, runtime, worktree, files, owner, attempt_id, heartbeat_at)
+           VALUES ($1,$2,$3,$4,$5,$6::text,
+                   CASE WHEN $6 IS NOT NULL THEN gen_random_uuid() END,
+                   CASE WHEN $6 IS NOT NULL THEN now() END)
+           RETURNING *`,
+          [input.taskId, input.projectPath, input.runtime, input.worktree, input.files, input.owner ?? null],
         );
         await client.query(
           "UPDATE factory_rt_tasks SET status = 'claimed', assigned_runtime = $2, updated_at = now() WHERE id = $1",
@@ -384,6 +459,108 @@ export function createPgRtStore(pool: PgPoolLike): RtStore {
       );
       return rows.map(claimFromRow);
     },
+    async listQueueProjects() {
+      const { rows } = await pool.query(
+        `WITH projects AS (
+           SELECT project_path FROM factory_rt_projects
+           UNION
+           SELECT project_path FROM factory_rt_tasks WHERE status NOT IN ('integrated', 'cancelled')
+         )
+         SELECT * FROM projects LEFT JOIN factory_rt_projects USING (project_path)
+         ORDER BY COALESCE(priority, 100), project_path`,
+      );
+      return rows.map(projectFromRow);
+    },
+    async getQueueProject(projectPath) {
+      const { rows } = await pool.query("SELECT * FROM factory_rt_projects WHERE project_path = $1", [projectPath]);
+      return rows[0] ? projectFromRow(rows[0]) : defaultQueueProject(projectPath);
+    },
+    async updateQueueProject(projectPath, patch) {
+      const permit = patch.integrate;
+      const fields = {
+        paused: patch.paused,
+        paused_reason: patch.pausedReason,
+        priority: patch.priority,
+        integrate_enabled: permit?.enabled,
+        integrate_until: permit?.until,
+        integrate_max: permit?.max,
+        integrate_count: permit?.resetCount ? 0 : undefined,
+        integrate_scope: permit?.scope,
+        integrate_granted_by: permit?.grantedBy,
+        integrate_granted_at: permit?.grantedAt,
+      };
+      const params: unknown[] = [projectPath];
+      const columns = ["updated_at"];
+      const values = ["now()"];
+      // Solo se escriben los campos del parche, incluso si otro proceso actualiza la misma fila.
+      for (const [column, value] of Object.entries(fields)) {
+        if (value === undefined) continue;
+        columns.push(column);
+        params.push(value);
+        values.push(`$${params.length}`);
+      }
+      if (permit?.enabled === true && permit.grantedAt === undefined) {
+        columns.push("integrate_granted_at");
+        values.push("now()");
+      }
+      const sets = columns.map((column) => `${column} = EXCLUDED.${column}`);
+      const { rows } = await pool.query(
+        `INSERT INTO factory_rt_projects (project_path, ${columns.join(", ")})
+         VALUES ($1, ${values.join(", ")})
+         ON CONFLICT (project_path) DO UPDATE SET ${sets.join(", ")}
+         RETURNING *`,
+        params,
+      );
+      return projectFromRow(rows[0]!);
+    },
+    async consumeIntegrationPermit(projectPath, now) {
+      const { rows } = await pool.query(
+        `UPDATE factory_rt_projects SET integrate_count = integrate_count + 1
+         WHERE project_path = $1 AND integrate_enabled
+           AND (integrate_until IS NULL OR integrate_until > $2)
+           AND (integrate_max IS NULL OR integrate_count < integrate_max)
+         RETURNING integrate_count`,
+        [projectPath, now],
+      );
+      return rows.length > 0;
+    },
+    async getQueuePaused() {
+      const value = await getMeta("queue_paused");
+      return { paused: value?.paused === true, reason: (value?.reason as string | null) ?? null, since: date(value?.since) };
+    },
+    async setQueuePaused(paused, reason) {
+      await putMeta("queue_paused", { paused, reason, since: paused ? new Date() : null });
+    },
+    async heartbeat(owner) {
+      const { rows } = await pool.query(
+        "UPDATE factory_rt_claims SET heartbeat_at = now() WHERE owner = $1 AND released_at IS NULL RETURNING id",
+        [owner],
+      );
+      return rows.length;
+    },
+    async staleClaims(olderThan) {
+      const { rows } = await pool.query(
+        `SELECT * FROM factory_rt_claims
+         WHERE released_at IS NULL AND heartbeat_at IS NOT NULL AND heartbeat_at < $1`,
+        [olderThan],
+      );
+      return rows.map(claimFromRow);
+    },
+    async putServiceStatus(status) {
+      await putMeta("queue_service", status);
+    },
+    async getServiceStatus() {
+      return getMeta("queue_service");
+    },
+    async nextWakeAt() {
+      const { rows } = await pool.query(
+        `SELECT LEAST(
+           (SELECT MIN(resume_at) FROM factory_rt_tasks WHERE status = 'parked_until_reset'),
+           (SELECT MIN(resume_at) FROM factory_runtime_state WHERE status = 'cooling_down')
+         ) AS wake_at`,
+      );
+      return date(rows[0]?.wake_at);
+    },
     async addEvent(event) {
       await pool.query(
         "INSERT INTO factory_rt_events (task_id, runtime, kind, detail) VALUES ($1,$2,$3,$4::jsonb)",
@@ -411,16 +588,51 @@ export function createPgRtStore(pool: PgPoolLike): RtStore {
 // ---------------------------------------------------------------------------
 // Memoria (tests)
 
-export function createMemoryRtStore(): RtStore & { events: StoredEvent[] } {
+interface QueueNotification {
+  table: string;
+  op: string;
+  project: string | null;
+  task: string | null;
+  status: string | null;
+}
+
+type QueueListener = (notification: QueueNotification) => void;
+
+export function createMemoryRtStore(): RtStore & {
+  events: StoredEvent[];
+  subscribe(listener: QueueListener): () => void;
+} {
   const states = new Map<string, RuntimeState>();
   const tasks = new Map<string, RtTask>();
+  const projects = new Map<string, ProjectQueueState>();
   const claims: RtClaim[] = [];
   const events: StoredEvent[] = [];
+  const listeners = new Set<QueueListener>();
+  let queuePause: QueuePause = { paused: false, reason: null, since: null };
+  let serviceStatus: Row | null = null;
   const key = (runtime: string, group: string) => `${runtime}\u0000${group}`;
   const clone = <T>(value: T): T => structuredClone(value);
 
+  function notify(table: string, op: string, project: string | null, task: string | null, status: string | null) {
+    for (const listener of listeners) {
+      try {
+        listener({ table, op, project, task, status });
+      } catch {
+        // El aviso llega después de la escritura y un suscriptor no puede invalidarla.
+      }
+    }
+  }
+
+  function notifyTask(op: string, task: RtTask) {
+    notify("factory_rt_tasks", op, task.projectPath, task.id, task.status);
+  }
+
   return {
     events,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
     async getStates() {
       return [...states.values()].map(clone);
     },
@@ -429,7 +641,12 @@ export function createMemoryRtStore(): RtStore & { events: StoredEvent[] } {
       return state ? clone(state) : null;
     },
     async putState(state) {
-      states.set(key(state.runtime, state.group), clone(state));
+      const stateKey = key(state.runtime, state.group);
+      const previous = states.get(stateKey);
+      states.set(stateKey, clone(state));
+      if (!previous || previous.status !== state.status || previous.resumeAt?.getTime() !== state.resumeAt?.getTime()) {
+        notify("factory_runtime_state", previous ? "UPDATE" : "INSERT", null, null, state.status);
+      }
     },
     async insertTask(input) {
       const id = randomUUID();
@@ -462,6 +679,7 @@ export function createMemoryRtStore(): RtStore & { events: StoredEvent[] } {
         updatedAt: now,
       };
       tasks.set(id, task);
+      notifyTask("INSERT", task);
       return clone(task);
     },
     async getTask(id) {
@@ -485,10 +703,14 @@ export function createMemoryRtStore(): RtStore & { events: StoredEvent[] } {
     async updateTask(id, patch) {
       const task = tasks.get(id);
       if (!task) throw new Error(`Tarea no encontrada: ${id}`);
+      const { status, resumeAt } = task;
       for (const [field, value] of Object.entries(patch)) {
-        if (value !== undefined) (task as unknown as Record<string, unknown>)[field] = value;
+        if (value !== undefined) (task as unknown as Record<string, unknown>)[field] = clone(value);
       }
       task.updatedAt = new Date();
+      if (task.status !== status || task.resumeAt?.getTime() !== resumeAt?.getTime()) {
+        notifyTask("UPDATE", task);
+      }
       return clone(task);
     },
     async claim(input) {
@@ -507,6 +729,8 @@ export function createMemoryRtStore(): RtStore & { events: StoredEvent[] } {
           claim.releaseReason = "reclamada de nuevo";
         }
       }
+      const owner = input.owner ?? null;
+      const claimedAt = new Date();
       const claim: RtClaim = {
         id: randomUUID(),
         taskId: input.taskId,
@@ -514,14 +738,19 @@ export function createMemoryRtStore(): RtStore & { events: StoredEvent[] } {
         runtime: input.runtime,
         worktree: input.worktree,
         files: [...input.files],
-        claimedAt: new Date(),
+        claimedAt,
         releasedAt: null,
         releaseReason: null,
+        owner,
+        attemptId: owner === null ? null : randomUUID(),
+        heartbeatAt: owner === null ? null : claimedAt,
       };
       claims.push(claim);
+      const previousStatus = task.status;
       task.status = "claimed";
       task.assignedRuntime = input.runtime;
-      task.updatedAt = new Date();
+      task.updatedAt = claimedAt;
+      if (task.status !== previousStatus) notifyTask("UPDATE", task);
       return { ok: true, claim: clone(claim) };
     },
     async releaseClaim(taskId, reason) {
@@ -538,6 +767,96 @@ export function createMemoryRtStore(): RtStore & { events: StoredEvent[] } {
     },
     async activeClaims(projectPath) {
       return claims.filter((claim) => claim.projectPath === projectPath && !claim.releasedAt).map(clone);
+    },
+    async listQueueProjects() {
+      const paths = new Set(projects.keys());
+      for (const task of tasks.values()) {
+        if (task.status !== "integrated" && task.status !== "cancelled") paths.add(task.projectPath);
+      }
+      return [...paths]
+        .map((path) => projects.get(path) ?? defaultQueueProject(path))
+        .sort((a, b) => a.priority - b.priority || a.projectPath.localeCompare(b.projectPath))
+        .map(clone);
+    },
+    async getQueueProject(projectPath) {
+      return clone(projects.get(projectPath) ?? defaultQueueProject(projectPath));
+    },
+    async updateQueueProject(projectPath, patch) {
+      const previous = projects.get(projectPath);
+      const project = clone(previous ?? defaultQueueProject(projectPath));
+      const now = new Date();
+      project.paused = patch.paused ?? project.paused;
+      if (patch.pausedReason !== undefined) project.pausedReason = patch.pausedReason;
+      project.priority = patch.priority ?? project.priority;
+      if (patch.integrate) {
+        const { enabled, until, max, scope, grantedBy, grantedAt, resetCount } = patch.integrate;
+        if (max != null && (!Number.isInteger(max) || max <= 0)) {
+          throw new Error("El máximo de integraciones debe ser un entero positivo.");
+        }
+        if (enabled !== undefined) project.integrate.enabled = enabled;
+        if (until !== undefined) project.integrate.until = clone(until);
+        if (max !== undefined) project.integrate.max = max;
+        if (scope !== undefined) project.integrate.scope = scope;
+        if (grantedBy !== undefined) project.integrate.grantedBy = grantedBy;
+        if (grantedAt !== undefined) project.integrate.grantedAt = clone(grantedAt);
+        else if (enabled === true) project.integrate.grantedAt = now;
+        if (resetCount) project.integrate.count = 0;
+      }
+      project.updatedAt = now;
+      projects.set(projectPath, project);
+      notify("factory_rt_projects", previous ? "UPDATE" : "INSERT", projectPath, null, null);
+      return clone(project);
+    },
+    async consumeIntegrationPermit(projectPath, now) {
+      const permit = projects.get(projectPath)?.integrate;
+      if (!permit?.enabled) return false;
+      if (permit.until !== null && permit.until <= now) return false;
+      if (permit.max !== null && permit.count >= permit.max) return false;
+      // Sin await: la comprobación y el incremento ocurren en el mismo turno.
+      permit.count++;
+      notify("factory_rt_projects", "UPDATE", projectPath, null, null);
+      return true;
+    },
+    async getQueuePaused() {
+      return clone(queuePause);
+    },
+    async setQueuePaused(paused, reason) {
+      queuePause = { paused, reason, since: paused ? new Date() : null };
+    },
+    async heartbeat(owner) {
+      const now = new Date();
+      let count = 0;
+      for (const claim of claims) {
+        if (claim.owner !== owner || claim.releasedAt !== null) continue;
+        claim.heartbeatAt = now;
+        count++;
+      }
+      return count;
+    },
+    async staleClaims(olderThan) {
+      return claims
+        .filter((claim) => claim.releasedAt === null && claim.heartbeatAt !== null && claim.heartbeatAt < olderThan)
+        .map(clone);
+    },
+    async putServiceStatus(status) {
+      serviceStatus = JSON.parse(JSON.stringify(status)) as Row;
+    },
+    async getServiceStatus() {
+      return clone(serviceStatus);
+    },
+    async nextWakeAt() {
+      let wakeAt: Date | null = null;
+      for (const task of tasks.values()) {
+        if (task.status === "parked_until_reset" && task.resumeAt && (!wakeAt || task.resumeAt < wakeAt)) {
+          wakeAt = task.resumeAt;
+        }
+      }
+      for (const state of states.values()) {
+        if (state.status === "cooling_down" && state.resumeAt && (!wakeAt || state.resumeAt < wakeAt)) {
+          wakeAt = state.resumeAt;
+        }
+      }
+      return clone(wakeAt);
     },
     async addEvent(event) {
       events.push({ ...clone(event), id: String(events.length + 1), createdAt: new Date() });

@@ -105,6 +105,41 @@ export interface RtClaim {
   claimedAt: Date;
   releasedAt: Date | null;
   releaseReason: string | null;
+  owner: string | null;
+  attemptId: string | null;
+  heartbeatAt: Date | null;
+}
+
+export interface IntegrationPermit {
+  enabled: boolean;
+  until: Date | null;
+  max: number | null;
+  count: number;
+  scope: string | null;
+  grantedBy: string | null;
+  grantedAt: Date | null;
+}
+
+export interface ProjectQueueState {
+  projectPath: string;
+  paused: boolean;
+  pausedReason: string | null;
+  priority: number; // Menor = antes; 100 por defecto.
+  integrate: IntegrationPermit;
+  updatedAt: Date;
+}
+
+export interface ProjectQueuePatch {
+  paused?: boolean;
+  pausedReason?: string | null;
+  priority?: number;
+  integrate?: Partial<Omit<IntegrationPermit, "count">> & { resetCount?: boolean };
+}
+
+export interface QueuePause {
+  paused: boolean;
+  reason: string | null;
+  since: Date | null;
 }
 
 export interface RtEvent {
