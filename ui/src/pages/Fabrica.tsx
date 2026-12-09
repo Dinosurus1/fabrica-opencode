@@ -378,7 +378,8 @@ function GrupoProyecto({
         </div>
         {estado ? (
           <div className="flex items-center gap-2">
-            <div className="inline-flex items-center rounded-lg border border-line bg-carbon-950" role="group" aria-label="Prioridad">
+            <fieldset className="m-0 inline-flex min-w-0 items-center rounded-lg border border-line bg-carbon-950 p-0">
+              <legend className="sr-only">Prioridad</legend>
               <button
                 type="button"
                 className="grid size-9 place-items-center text-muted hover:text-ink disabled:opacity-40 max-lg:size-11"
@@ -402,7 +403,7 @@ function GrupoProyecto({
               >
                 <Plus size={13} />
               </button>
-            </div>
+            </fieldset>
             <Button variant="ghost" onClick={() => alPausar(!estado.paused)} disabled={ocupado}>
               {estado.paused ? <Play size={14} /> : <Pause size={14} />}
               {estado.paused ? "Reanudar" : "Pausar"}
