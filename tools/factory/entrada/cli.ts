@@ -514,7 +514,7 @@ async function menu(env: NodeJS.ProcessEnv, contracts: string | null): Promise<n
   const pedir = async (q: string) => (await rl.question(q)).trim();
   const elegir = async <T>(titulo: string, opciones: Array<[string, T]>): Promise<T | null> => {
     console.log(`\n${titulo}`);
-    opciones.forEach(([label], i) => console.log(`  ${i + 1}) ${label}`));
+    for (const [i, [label]] of opciones.entries()) console.log(`  ${i + 1}) ${label}`);
     const n = Number(await pedir("> "));
     return Number.isInteger(n) && n >= 1 && n <= opciones.length ? opciones[n - 1]![1] : null;
   };

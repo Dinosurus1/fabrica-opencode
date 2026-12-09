@@ -11,6 +11,29 @@ import { Orchestrator, statusSnapshot, type ProjectConfig } from "./orchestrator
 import { readDeepseekBudget } from "./quota.js";
 import { createMemoryRtStore } from "./store.js";
 
+// La integración exige gitleaks. Si no está instalado (p. ej., en CI), un
+// sustituto mínimo que detecta tokens `ghp_` en el rango mantiene las pruebas
+// deterministas; con el gitleaks real instalado se usa el real.
+function asegurarGitleaks(): void {
+  const enPath = (process.env.PATH ?? "").split(":").some((dir) => dir && existsSync(join(dir, "gitleaks")));
+  if (enPath) return;
+  const bin = mkdtempSync(join(tmpdir(), "fake-gitleaks-"));
+  writeFileSync(
+    join(bin, "gitleaks"),
+    [
+      "#!/bin/sh",
+      'range=""; repo="."',
+      'while [ $# -gt 0 ]; do case "$1" in --log-opts) range="$2"; shift 2;; --exit-code|--config|--report-path) shift 2;; -*|git|dir) shift;; *) repo="$1"; shift;; esac; done',
+      'if git -C "$repo" log -p $range 2>/dev/null | grep -q "ghp_"; then echo "Finding: REDACTED"; exit 1; fi',
+      "exit 0",
+      "",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+  process.env.PATH = `${bin}:${process.env.PATH ?? ""}`;
+}
+asegurarGitleaks();
+
 const START = new Date("2026-11-17T14:00:00.000Z");
 
 function gitRepo(): string {

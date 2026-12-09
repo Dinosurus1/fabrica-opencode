@@ -1250,7 +1250,7 @@ export class Orchestrator {
       const peakAt = nextPeak(launchTime);
       if (peakAt) timeoutMs = Math.min(timeoutMs, peakAt.getTime() - launchTime.getTime());
     }
-    let result;
+    let result: Awaited<ReturnType<RuntimeAdapter["spawn"]>>;
     try {
       result = await adapter.spawn({
         task,

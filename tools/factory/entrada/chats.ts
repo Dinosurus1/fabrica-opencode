@@ -138,7 +138,7 @@ function archivosRollout(dir: string, desde: Date): string[] {
 /** `id` y `cwd` de la cabecera `session_meta` de un rollout de Codex. */
 export function metaCodex(cabeza: string): { id: string; cwd: string } | null {
   const linea = cabeza.split("\n")[0] ?? "";
-  const id = linea.match(/"payload":\{[^]*?"id":"([^"]+)"/)?.[1];
+  const id = linea.match(/"payload":\{[\s\S]*?"id":"([^"]+)"/)?.[1];
   const cwd = linea.match(/"cwd":"((?:[^"\\]|\\.)*)"/)?.[1];
   return id && cwd ? { id, cwd: JSON.parse(`"${cwd}"`) as string } : null;
 }
