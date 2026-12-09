@@ -74,7 +74,7 @@ import {
   rechazar,
 } from "./skills.js";
 import { deDueno, duenoFile, guardarDueno, nombreDueno } from "./dueno.js";
-import { anotarRelevo, encabezadoRelevo, excluirTrasLimite, vigilarLimite, type LimiteDetectado } from "./relevo.js";
+import { anotarRelevo, descendientes, encabezadoRelevo, excluirTrasLimite, MAX_RELEVOS, vigilarLimite, type LimiteDetectado } from "./relevo.js";
 
 export const COMANDOS_ENTRADA = ["fabrica", "proyectos", "registrar", "entrar", "chats", "skills", "prompt-gemini", "estado", "cerrar", "memoria", "agentes", "dueno"] as const;
 
@@ -260,15 +260,24 @@ async function lanzarVigilado(
   const ignorar = () => undefined;
   process.on("SIGINT", ignorar);
   let limite: LimiteDetectado | null = null;
+  let gracia: NodeJS.Timeout | null = null;
   let matar: NodeJS.Timeout | null = null;
+  // Procesos que lanzó el agente (shells, builds…): si siguieran vivos tras cerrarlo,
+  // escribirían en la terminal del relevo.
+  let arbol: number[] = [];
   const ms = (name: string, def: number) => (Number(env[name]) > 0 ? Number(env[name]) : def);
   const vigilancia = vigilarLimite({ agente, cwd, modelo, env, cadaMs: ms("FACTORY_RELEVO_CADA_MS", 5_000) }, (detectado) => {
     limite = detectado;
     avisar(`Fábrica · ${AGENTES[agente].nombre} sin cupo`, `${detectado.mensaje} — preparando el relevo`);
     // Unos segundos para que el agente termine de escribir su transcript.
-    setTimeout(() => {
+    gracia = setTimeout(() => {
+      arbol = child.pid ? descendientes(child.pid) : [];
       child.kill("SIGTERM");
-      matar = setTimeout(() => child.kill("SIGKILL"), 10_000);
+      matar = setTimeout(() => {
+        // No salió por las buenas: se fuerza.
+        if (child.pid) arbol = [...new Set([...arbol, ...descendientes(child.pid)])];
+        child.kill("SIGKILL");
+      }, 10_000);
     }, ms("FACTORY_RELEVO_GRACIA_MS", 3_000));
   });
   try {
@@ -279,14 +288,32 @@ async function lanzarVigilado(
     return { code, limite };
   } finally {
     vigilancia.parar();
+    if (gracia) clearTimeout(gracia);
     if (matar) clearTimeout(matar);
     process.off("SIGINT", ignorar);
+    if (arbol.length > 0) await terminarArbol(arbol);
     if (limite && process.stdout.isTTY) {
       // Un TUI cerrado por señal puede dejar la terminal en modo crudo o en la pantalla alternativa.
       spawnSync("stty", ["sane"], { stdio: "inherit" });
       process.stdout.write("\x1b[?1049l\x1b[?25h\n");
     }
   }
+}
+
+/** Termina los procesos que sigan vivos: SIGTERM y, si a los 2 s siguen, SIGKILL. */
+async function terminarArbol(pids: number[]): Promise<void> {
+  const senal = (sig: NodeJS.Signals) =>
+    pids.filter((pid) => {
+      try {
+        process.kill(pid, sig);
+        return true;
+      } catch {
+        return false; // ya terminó
+      }
+    });
+  if (senal("SIGTERM").length === 0) return;
+  await new Promise((r) => setTimeout(r, 2_000));
+  senal("SIGKILL");
 }
 
 /** Cuenta atrás cancelable: Enter sigue ya, «n» cancela; sin terminal, sigue. */
@@ -321,6 +348,8 @@ interface EntrarOpts {
   relevoDe?: LimiteDetectado | null;
   /** Agentes ya agotados en esta cadena de relevos. */
   excluir?: AgenteId[];
+  /** Relevos ya hechos en esta entrada (tope MAX_RELEVOS). */
+  relevos?: number;
 }
 
 export async function entrar(proyecto: Proyecto, opts: EntrarOpts, env: NodeJS.ProcessEnv, cuota: CuotaAntigravity[]): Promise<number> {
@@ -370,7 +399,8 @@ export async function entrar(proyecto: Proyecto, opts: EntrarOpts, env: NodeJS.P
     // Sin cupo no hay cierre posible con este agente: se pasa el testigo.
     const excluir = excluirTrasLimite(limite, modelo, proyecto.cliente, opts.excluir ?? []);
     const cuotaNueva = agente === "antigravity" || !excluir.includes("antigravity") ? await leerUsoAntigravity(env).catch(() => cuota) : cuota;
-    const siguiente = elegirAgente(cuotaNueva, env, excluir);
+    const cadena = (opts.relevos ?? 0) + 1;
+    const siguiente = cadena > MAX_RELEVOS ? null : elegirAgente(cuotaNueva, env, excluir);
     console.error(`\n⚠ ${AGENTES[agente].nombre} sin cupo: ${limite.mensaje}`);
     if (!siguiente) {
       anotarRelevo({ proyecto: proyecto.ruta, de: limite, a: null, modelo: null }, env);
@@ -386,7 +416,7 @@ export async function entrar(proyecto: Proyecto, opts: EntrarOpts, env: NodeJS.P
     anotarRelevo({ proyecto: proyecto.ruta, de: limite, a: siguiente.agente, modelo: siguiente.modelo }, env);
     return entrar(
       proyecto,
-      { ...opts, agente: siguiente.agente, modelo: siguiente.modelo, modo: "nuevo", chat: null, modoGemini: null, relevoDe: limite, excluir },
+      { ...opts, agente: siguiente.agente, modelo: siguiente.modelo, modo: "nuevo", chat: null, modoGemini: null, relevoDe: limite, excluir, relevos: cadena },
       env,
       cuotaNueva,
     );

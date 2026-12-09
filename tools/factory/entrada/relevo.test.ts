@@ -146,10 +146,12 @@ test("de punta a punta: Claude se queda sin cupo y Codex toma el relevo en la mi
     FACTORY_RELEVO_GRACIA_MS: "50",
   } as NodeJS.ProcessEnv;
   const transcript = join(dirTranscriptsClaude(ruta, env), "sesion.jsonl");
-  // Claude falso: trabaja un momento, registra el límite como el CLI real y se queda esperando.
+  // Claude falso: lanza un proceso hijo (como un build), registra el límite como el CLI real
+  // y se queda esperando.
+  const pidHijo = join(home, "hijo.pid");
   writeFileSync(
     join(bin, "claude"),
-    `#!/bin/sh\n/usr/bin/sleep 0.3\n/usr/bin/mkdir -p '${join(transcript, "..")}'\nprintf '%s\\n' '${CLAUDE_LIMITE.replace(/'/g, "'\\''")}' >> '${transcript}'\nexec /usr/bin/sleep 30\n`,
+    `#!/bin/sh\n/usr/bin/sleep 300 &\necho $! > '${pidHijo}'\n/usr/bin/sleep 0.3\n/usr/bin/mkdir -p '${join(transcript, "..")}'\nprintf '%s\\n' '${CLAUDE_LIMITE.replace(/'/g, "'\\''")}' >> '${transcript}'\nexec /usr/bin/sleep 30\n`,
   );
   // Codex falso: guarda su primer mensaje y sale.
   const argsCodex = join(home, "codex-args.txt");
@@ -171,4 +173,37 @@ test("de punta a punta: Claude se queda sin cupo y Codex toma el relevo en la mi
   assert.equal(registro.length, 1);
   assert.equal(registro[0].de, "claude");
   assert.equal(registro[0].a, "codex");
+  const hijo = Number(readFileSync(pidHijo, "utf8").trim());
+  assert.throws(() => process.kill(hijo, 0), "el proceso que lanzó el agente agotado no quedó huérfano");
+});
+
+test("lector: transcript truncado se relee y un carácter UTF-8 partido no se corrompe", () => {
+  const home = carpeta();
+  const env = { HOME: home } as NodeJS.ProcessEnv;
+  const dir = dirTranscriptsClaude("/p", env);
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, "s.jsonl");
+  writeFileSync(file, `${JSON.stringify({ type: "user", message: { content: "x".repeat(200) } })}\n`);
+  const lector = new LectorTranscripts("claude", "/p", new Date(0), env);
+  writeFileSync(file, "");
+  assert.equal(lector.revisar(), null);
+  const linea = Buffer.from(`${CLAUDE_LIMITE.replace("5-hour limit", "5-hour límite")}\n`, "utf8");
+  const corte = linea.indexOf(Buffer.from("í")) + 1; // en mitad de «í»
+  appendFileSync(file, linea.subarray(0, corte));
+  assert.equal(lector.revisar(), null);
+  appendFileSync(file, linea.subarray(corte));
+  assert.match(lector.revisar()?.mensaje ?? "", /límite/);
+});
+
+test("descendientes: encuentra el árbol de un proceso", async () => {
+  const { spawn } = await import("node:child_process");
+  const { descendientes } = await import("./relevo.js");
+  const padre = spawn("/bin/sh", ["-c", "/usr/bin/sleep 5 & /usr/bin/sleep 5 & wait"], { stdio: "ignore" });
+  await new Promise((r) => setTimeout(r, 200));
+  try {
+    assert.ok(descendientes(padre.pid!).length >= 2);
+  } finally {
+    for (const pid of descendientes(padre.pid!)) process.kill(pid, "SIGKILL");
+    padre.kill("SIGKILL");
+  }
 });

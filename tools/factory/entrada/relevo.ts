@@ -13,9 +13,10 @@
  * Escribe un registro JSONL de relevos en `FACTORY_HOME/relevos.jsonl`.
  */
 
-import { appendFileSync, existsSync, mkdirSync, openSync, readdirSync, readSync, closeSync, statSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { carpetaClaude } from "./chats.js";
 import { AGENTES, geminiAgotado, leerUsoAntigravity, respaldoAntigravityDisponible, type AgenteId, type CuotaAntigravity } from "./agentes.js";
 
@@ -95,9 +96,14 @@ export function transcriptsRecientes(agente: AgenteId, cwd: string, desde: Date,
   };
   if (agente === "claude") recientes(dirTranscriptsClaude(cwd, env));
   if (agente === "codex") {
-    // ~/.codex/sessions/AAAA/MM/DD/rollout-*.jsonl: el día del lanzamiento y el de hoy.
+    // ~/.codex/sessions/AAAA/MM/DD/rollout-*.jsonl: cada día desde el lanzamiento (como mucho 7).
     const base = dirSesionesCodex(env);
-    const dias = new Set([desde, new Date()].map((d) => join(base, String(d.getFullYear()), pad(d.getMonth() + 1), pad(d.getDate()))));
+    const hoy = new Date();
+    const inicio = new Date(Math.max(desde.getTime(), hoy.getTime() - 7 * 86_400_000));
+    const dias = new Set<string>();
+    for (let d = new Date(inicio.getFullYear(), inicio.getMonth(), inicio.getDate()); d <= hoy; d.setDate(d.getDate() + 1)) {
+      dias.add(join(base, String(d.getFullYear()), pad(d.getMonth() + 1), pad(d.getDate())));
+    }
     for (const dir of dias) recientes(dir);
   }
   return out;
@@ -114,6 +120,8 @@ function pad(n: number): string {
 export class LectorTranscripts {
   private readonly offsets = new Map<string, number>();
   private readonly resto = new Map<string, string>();
+  /** Un carácter UTF-8 partido entre dos lecturas no se corrompe. */
+  private readonly decoders = new Map<string, StringDecoder>();
 
   constructor(
     private readonly agente: AgenteId,
@@ -152,19 +160,32 @@ export class LectorTranscripts {
     } catch {
       return null;
     }
-    const desde = this.offsets.get(file) ?? 0;
+    let desde = this.offsets.get(file) ?? 0;
+    if (size < desde) {
+      // Truncado o reescrito: se vuelve a leer desde el principio.
+      desde = 0;
+      this.resto.delete(file);
+      this.decoders.delete(file);
+    }
     if (size <= desde) return null;
     // Como mucho 4 MB por vuelta: un transcript enorme no bloquea la terminal.
     const largo = Math.min(size - desde, 4 * 1024 * 1024);
     const buffer = Buffer.alloc(largo);
     const fd = openSync(file, "r");
+    let leidos = 0;
     try {
-      readSync(fd, buffer, 0, largo, desde);
+      leidos = readSync(fd, buffer, 0, largo, desde);
     } finally {
       closeSync(fd);
     }
-    this.offsets.set(file, desde + largo);
-    return buffer.toString("utf8");
+    if (leidos <= 0) return null;
+    this.offsets.set(file, desde + leidos);
+    let decoder = this.decoders.get(file);
+    if (!decoder) {
+      decoder = new StringDecoder("utf8");
+      this.decoders.set(file, decoder);
+    }
+    return decoder.write(buffer.subarray(0, leidos));
   }
 }
 
@@ -256,6 +277,40 @@ export function excluirTrasLimite(limite: LimiteDetectado, modelo: string | null
   if (limite.agente !== "antigravity" || modelo) out.add(limite.agente);
   if (cliente) out.add("opencode");
   return [...out];
+}
+
+/** Tope de relevos encadenados en una misma entrada (evita bucles si el cupo informa mal). */
+export const MAX_RELEVOS = 4;
+
+/** Descendientes de un proceso (Linux, /proc), para no dejar huérfanos al forzar la salida. */
+export function descendientes(pid: number): number[] {
+  const hijos = new Map<number, number[]>();
+  let entradas: string[] = [];
+  try {
+    entradas = readdirSync("/proc").filter((d) => /^\d+$/.test(d));
+  } catch {
+    return [];
+  }
+  for (const d of entradas) {
+    try {
+      const stat = readFileSync(`/proc/${d}/stat`, "utf8");
+      const ppid = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]);
+      const lista = hijos.get(ppid) ?? [];
+      lista.push(Number(d));
+      hijos.set(ppid, lista);
+    } catch {
+      // Terminó mientras se leía.
+    }
+  }
+  const out: number[] = [];
+  const pendientes = [pid];
+  while (pendientes.length > 0) {
+    for (const hijo of hijos.get(pendientes.pop()!) ?? []) {
+      out.push(hijo);
+      pendientes.push(hijo);
+    }
+  }
+  return out;
 }
 
 /** Encabezado del primer mensaje del agente que releva. */
