@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>Fábrica</title>
+    <style>
+      :root {
+        --carbon-950: #07090c;
+        --carbon-900: #0b0e13;
+        --line: #222a38;
+        --ink: #e6edf3;
+        --muted: #8b949e;
+        --faint: #5d6673;
+        --violet: #7c5cff;
+        --violet-soft: #a78bfa;
+        --warning: #d29922;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+      }
+      body {
+        display: grid;
+        place-items: center;
+        background: var(--carbon-950);
+        background-image: radial-gradient(900px 520px at 8% -8%, rgba(124, 92, 255, 0.08), transparent 60%);
+        color: var(--ink);
+        font: 14px/1.5 "Inter Variable", Inter, ui-sans-serif, system-ui, sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+      ::selection {
+        background: rgba(124, 92, 255, 0.35);
+        color: #fff;
+      }
+      main {
+        width: min(420px, calc(100vw - 48px));
+      }
+      .marca {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+      }
+      .logo {
+        display: grid;
+        place-items: center;
+        width: 36px;
+        height: 36px;
+        border: 1px solid rgba(124, 92, 255, 0.4);
+        border-radius: 10px;
+        background: rgba(124, 92, 255, 0.12);
+        color: var(--violet-soft);
+        font-weight: 600;
+      }
+      h1 {
+        margin: 0;
+        font-size: 18px;
+        font-weight: 600;
+        letter-spacing: -0.02em;
+      }
+      .estado {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-top: 20px;
+        color: var(--muted);
+      }
+      .punto {
+        width: 8px;
+        height: 8px;
+        flex: none;
+        border-radius: 999px;
+        background: var(--violet-soft);
+      }
+      .fallo .punto {
+        background: var(--warning);
+      }
+      .ayuda {
+        display: none;
+        margin-top: 14px;
+        padding: 12px 14px;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: var(--carbon-900);
+        color: var(--muted);
+        font-size: 13px;
+      }
+      .fallo .ayuda {
+        display: block;
+      }
+      code {
+        color: var(--ink);
+        font: 12px/1.6 "JetBrains Mono", ui-monospace, monospace;
+        overflow-wrap: anywhere;
+      }
+      button {
+        margin-top: 12px;
+        height: 36px;
+        padding: 0 14px;
+        border: 1px solid rgba(124, 92, 255, 0.6);
+        border-radius: 8px;
+        background: var(--violet);
+        color: #fff;
+        font: inherit;
+        font-weight: 500;
+        cursor: pointer;
+      }
+      button:hover {
+        background: var(--violet-soft);
+        color: var(--carbon-950);
+      }
+      button:focus-visible {
+        outline: 2px solid var(--violet-soft);
+        outline-offset: 2px;
+      }
+    </style>
+  </head>
+  <body>
+    <main id="raiz">
+      <div class="marca">
+        <div class="logo" aria-hidden="true">F</div>
+        <h1>Fábrica</h1>
+      </div>
+      <p class="estado" role="status"><span class="punto"></span><span id="texto">Conectando con la consola…</span></p>
+      <div class="ayuda">
+        La consola no responde en <code id="destino"></code>. Arráncala en una terminal con
+        <code>systemctl --user start factory-ui</code>; esta ventana entrará sola en cuanto responda.
+        <div><button type="button" id="reintentar">Reintentar ahora</button></div>
+      </div>
+    </main>
+    <script>
+      const destino = window.__FABRICA_DESTINO__ || "http://127.0.0.1:4173";
+      const raiz = document.getElementById("raiz");
+      const texto = document.getElementById("texto");
+      document.getElementById("destino").textContent = destino;
+      let intentos = 0;
+      let timer = null;
+      async function probar() {
+        clearTimeout(timer);
+        intentos += 1;
+        if (intentos > 1 && !raiz.classList.contains("fallo")) texto.textContent = `Conectando con la consola… (intento ${intentos})`;
+        try {
+          // Sin CORS la respuesta es opaca: basta con que el servidor conteste.
+          await fetch(`${destino}/healthz`, { mode: "no-cors", cache: "no-store" });
+          texto.textContent = "Abriendo la consola…";
+          window.location.replace(`${destino}/fabrica`);
+          return;
+        } catch {
+          if (intentos >= 3) {
+            raiz.classList.add("fallo");
+            texto.textContent = `Esperando a la consola (intento ${intentos})`;
+          }
+        }
+        timer = setTimeout(probar, 2500);
+      }
+      document.getElementById("reintentar").addEventListener("click", probar);
+      probar();
+    </script>
+  </body>
+</html>

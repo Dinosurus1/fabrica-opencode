@@ -66,10 +66,32 @@ Variables:
 | `FACTORY_DB_HOST` | `127.0.0.1` | Host de PostgreSQL para la comprobación de salud. |
 | `FACTORY_DB_PORT` | `5433` | Puerto de PostgreSQL. |
 | `FACTORY_DB_AUTOSTART` | `1` | `0` desactiva el arranque por Docker (base gestionada aparte). |
+| `FACTORY_DATABASE_URL` | la de `~/.config/factory/servicio.env` | Base de la cola para la página Fábrica. Se rechaza `opencode_memory` salvo `FACTORY_ALLOW_PRODUCTION_DB=1`. |
 
 No publiques la consola en `0.0.0.0`. Para acceso remoto usa Tailscale Serve
 (`scripts/factory-tailscale.sh`) y mantén el login activo. Ver
 `docs/factory-console.md`.
+
+## Página Fábrica, PWA y app de escritorio
+
+`/fabrica` es la vista para vigilar y decidir: estado del servicio de la cola
+(latido, qué corre, pausa global), «Te necesita» (pendientes del Brain, tareas
+bloqueadas, proyectos sin permiso de integración), la cola por proyecto en vivo
+(SSE sobre `NOTIFY factory_rt`), relevos entre agentes y el siguiente paso de
+cada proyecto. Dar o retirar el permiso de integración y aprobar o rechazar en
+el Brain piden confirmación; pausar, reanudar y la prioridad van directas.
+Nunca hay push ni deploy desde la consola.
+
+La API vive en `server/fabrica.mjs` (`/api/fabrica/*`, detrás del mismo login y
+de la misma protección CSRF) y reutiliza el código compilado de la fábrica.
+
+- **Celular:** la consola es una PWA; por Tailscale Serve, «Instalar app» desde
+  el navegador. «Fábrica» es la segunda pestaña.
+- **PC:** `scripts/instalar-escritorio.sh [--inicio]` compila e instala la app
+  Tauri de `desktop/` (ventana nativa sobre esta misma consola, icono en la
+  bandeja; cerrar la esconde). `--inicio` la abre oculta al iniciar sesión,
+  `--quitar` la desinstala moviendo los archivos a `~/backups/`. Necesita Rust,
+  `webkit2gtk-4.1` y `libayatana-appindicator`.
 
 ## Arranque automático
 
