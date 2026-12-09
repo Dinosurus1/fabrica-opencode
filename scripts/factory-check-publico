@@ -82,10 +82,11 @@ remoto="\$1"
 while read -r _ local_sha _ remote_sha; do
   [[ "\$local_sha" =~ ^0+\$ ]] && continue
   "$script" "\$local_sha" || { echo "pre-push: el árbol de \$local_sha no es publicable (ver arriba)." >&2; exit 1; }
-  if [[ "\$remote_sha" =~ ^0+\$ ]] || ! git cat-file -e "\$remote_sha^{commit}" 2>/dev/null; then
-    rango=("\$local_sha" --not --remotes="\$remoto")
+  # Solo lo que el remoto aún no tiene en ninguna rama.
+  if [[ ! "\$remote_sha" =~ ^0+\$ ]] && git cat-file -e "\$remote_sha^{commit}" 2>/dev/null; then
+    rango=("\$local_sha" --not "\$remote_sha" --remotes="\$remoto")
   else
-    rango=("\$remote_sha..\$local_sha")
+    rango=("\$local_sha" --not --remotes="\$remoto")
   fi
   [[ -z "\$(git rev-list "\${rango[@]}" | head -1)" ]] && continue
   "$script" --historial "\${rango[@]}" || { echo "pre-push: el historial de \$local_sha no es publicable (ver arriba)." >&2; exit 1; }
