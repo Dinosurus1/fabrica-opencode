@@ -6,6 +6,8 @@
  * Fase 0: login, rate limit, cabeceras de seguridad, /healthz y arranque del
  * upstream. Fase 1: PWA y acceso remoto con auth (Tailscale Serve delante).
  * Fase 2: estado del repo de solo lectura para /status y el traspaso.
+ * Fase 3: API de la fábrica (`fabrica.mjs`): cola en vivo por SSE, servicio,
+ * relevos, proyectos y aprobaciones del Brain.
  */
 import { spawn, spawnSync } from "node:child_process";
 import { createHmac, timingSafeEqual } from "node:crypto";
@@ -15,9 +17,12 @@ import { createConnection } from "node:net";
 import { homedir } from "node:os";
 import { extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createFabricaApi } from "./fabrica.mjs";
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const dist = join(root, "dist");
+// API propia de la fábrica (cola, servicio, relevos, proyectos, Brain): /api/fabrica/*.
+const fabricaApi = createFabricaApi({ repo: resolve(root, "..") });
 const port = Number(process.env.FACTORY_UI_PORT ?? 4173);
 const host = process.env.FACTORY_UI_HOST ?? "127.0.0.1";
 const target = new URL(process.env.OPENCODE_URL ?? "http://127.0.0.1:49374");
@@ -646,6 +651,7 @@ async function handleRequest(req, res) {
       sendJson(res, 200, repoStatus(url.searchParams.get("directory") ?? ""));
       return;
     }
+    if (await fabricaApi.handle(req, res, url)) return;
 
     proxy(req, res);
     return;

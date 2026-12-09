@@ -5,6 +5,9 @@ import { Layout } from "./components/Layout";
 const OverviewPage = lazy(() =>
   import("./pages/Overview").then((module) => ({ default: module.OverviewPage })),
 );
+const FabricaPage = lazy(() =>
+  import("./pages/Fabrica").then((module) => ({ default: module.FabricaPage })),
+);
 const SessionsPage = lazy(() =>
   import("./pages/Sessions").then((module) => ({ default: module.SessionsPage })),
 );
@@ -50,6 +53,7 @@ export function App() {
     <Routes>
       <Route element={<Layout />}>
         <Route index element={<Lazy><OverviewPage /></Lazy>} />
+        <Route path="fabrica" element={<Lazy><FabricaPage /></Lazy>} />
         <Route path="sessions" element={<Lazy><SessionsPage /></Lazy>} />
         <Route path="work" element={<Lazy><WorkPage /></Lazy>} />
         <Route path="agents" element={<Lazy><AgentsPage /></Lazy>} />

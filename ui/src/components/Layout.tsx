@@ -6,6 +6,7 @@ import {
   Brain,
   ChevronDown,
   Cpu,
+  Factory,
   FolderGit2,
   LayoutDashboard,
   ListChecks,
@@ -34,6 +35,7 @@ const navigation = [
     label: "Operación",
     items: [
       { to: "/", label: "Overview", icon: LayoutDashboard, end: true },
+      { to: "/fabrica", label: "Fábrica", icon: Factory },
       { to: "/sessions", label: "Sessions", icon: MessagesSquare },
       { to: "/work", label: "Work", icon: ListChecks },
     ],
@@ -421,10 +423,10 @@ export function Layout() {
       >
         {[
           { to: "/", label: "Inicio", icon: LayoutDashboard, end: true },
+          { to: "/fabrica", label: "Fábrica", icon: Factory },
           { to: "/sessions", label: "Chats", icon: MessagesSquare },
           { to: "/work", label: "Work", icon: ListChecks },
           { to: "/agents", label: "Agentes", icon: Bot },
-          { to: "/settings", label: "Ajustes", icon: Settings },
         ].map((item) => {
           const Icon = item.icon;
           return (
