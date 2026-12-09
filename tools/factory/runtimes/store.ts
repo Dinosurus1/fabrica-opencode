@@ -703,12 +703,17 @@ export function createMemoryRtStore(): RtStore & {
     async updateTask(id, patch) {
       const task = tasks.get(id);
       if (!task) throw new Error(`Tarea no encontrada: ${id}`);
-      const { status, resumeAt } = task;
+      const { status, resumeAt, assignedRuntime } = task;
       for (const [field, value] of Object.entries(patch)) {
         if (value !== undefined) (task as unknown as Record<string, unknown>)[field] = clone(value);
       }
       task.updatedAt = new Date();
-      if (task.status !== status || task.resumeAt?.getTime() !== resumeAt?.getTime()) {
+      // Como el trigger de la 016: enrutar (asignar runtime sin cambiar el estado) también avisa.
+      if (
+        task.status !== status ||
+        task.resumeAt?.getTime() !== resumeAt?.getTime() ||
+        task.assignedRuntime !== assignedRuntime
+      ) {
         notifyTask("UPDATE", task);
       }
       return clone(task);

@@ -184,13 +184,15 @@ test("el siguiente despertar combina solo tareas aparcadas y runtimes enfriándo
   assert.deepEqual(await store.nextWakeAt(), early);
 });
 
-test("las suscripciones avisan de inserciones y cambios pertinentes hasta la baja", async () => {
+test("las suscripciones avisan de inserciones y cambios pertinentes (también enrutar) hasta la baja", async () => {
   const store = createMemoryRtStore();
   const notifications: Parameters<Parameters<typeof store.subscribe>[0]>[0][] = [];
   const unsubscribe = store.subscribe((notice) => notifications.push(notice));
   const path = "/proyecto";
   const task = await insertTask(store, path);
   await store.updateTask(task.id, { attempts: 1 });
+  await store.updateTask(task.id, { assignedRuntime: "codex" });
+  await store.updateTask(task.id, { assignedRuntime: "codex", attempts: 2 });
   await store.updateTask(task.id, { status: "parked_until_reset" });
   await store.updateTask(task.id, { resumeAt: NOW });
   await store.updateTask(task.id, { resumeAt: new Date(NOW) });
@@ -210,6 +212,7 @@ test("las suscripciones avisan de inserciones y cambios pertinentes hasta la baj
   const runtimeNotice = { table: "factory_runtime_state", op: "UPDATE", project: null, task: null, status: "cooling_down" };
   assert.deepEqual(notifications, [
     { ...taskNotice, op: "INSERT", status: "queued" },
+    { ...taskNotice, status: "queued" },
     taskNotice, taskNotice,
     projectNotice, { ...projectNotice, op: "UPDATE" },
     { ...runtimeNotice, op: "INSERT", status: "available" },

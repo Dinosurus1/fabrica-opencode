@@ -10,12 +10,13 @@ import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { test } from "node:test";
 import type { Notification, Pool } from "pg";
+import { initialState } from "./quota.js";
 import { type ClaimInput, createPgRtStore, type NewRtTask, type PgPoolLike } from "./store.js";
 
 const url = process.env.FACTORY_TEST_DATABASE_URL;
 const skip = !url ? "FACTORY_TEST_DATABASE_URL no definida" : /\/opencode_memory(\?|$)/.test(url) ? "se rechaza la base de producción" : false;
 
-const queueMigration = "015_queue_service.sql";
+const queueMigrations = ["015_queue_service.sql", "016_queue_notify_route.sql"];
 
 async function migrate(pool: Pool, file: string): Promise<void> {
   await pool.query(await readFile(`migrations/${file}`, "utf8"));
@@ -36,7 +37,7 @@ async function withQueueDb(run: (pool: Pool) => Promise<void>) {
   try {
     await pool.query(`CREATE SCHEMA ${schema}`);
     schemaCreated = true;
-    for (const file of ["001_factory.sql", "002_quality_gates.sql", "013_three_runtimes.sql", "014_antigravity_runtime.sql", queueMigration]) {
+    for (const file of ["001_factory.sql", "002_quality_gates.sql", "013_three_runtimes.sql", "014_antigravity_runtime.sql", ...queueMigrations]) {
       await migrate(pool, file);
     }
     await run(pool);
@@ -93,13 +94,13 @@ test("PG: dos procesos reclaman archivos solapados a la vez → uno gana, el otr
   });
 });
 
-test("PG: la migración 015 se puede aplicar dos veces y conserva los datos", { skip }, async () => {
+test("PG: las migraciones 015 y 016 se pueden aplicar dos veces y conservan los datos", { skip }, async () => {
   await withQueueDb(async (pool) => {
     const store = pgStore(pool);
     const saved = await store.updateQueueProject("/proyecto", { paused: true, priority: 20 });
-    await migrate(pool, queueMigration);
+    for (const file of queueMigrations) await migrate(pool, file);
     const { rows } = await pool.query("SELECT value FROM factory_meta WHERE key = 'schema_version'");
-    assert.equal(rows[0]?.value, 15);
+    assert.equal(rows[0]?.value, 16);
     assert.deepEqual(await store.getQueueProject("/proyecto"), saved);
   });
 });
@@ -183,6 +184,53 @@ test("PG: cambiar el estado de una tarea dispara NOTIFY factory_rt", { skip }, a
         await notifications.return?.();
       }
     } finally {
+      try {
+        await listener.query("UNLISTEN factory_rt");
+      } finally {
+        listener.release();
+      }
+    }
+  });
+});
+
+test("PG: enrutar una tarea en cola avisa; sin cambio de estado, cuota ni runtime no; el estado de runtime sigue avisando", { skip }, async () => {
+  await withQueueDb(async (pool) => {
+    const store = pgStore(pool);
+    const project = `/proyecto-${randomUUID()}`;
+    const task = await store.insertTask({ ...taskInput, projectPath: project, title: "Ruta" });
+    const listener = await pool.connect();
+    const payloads: unknown[] = [];
+    let marked: () => void = () => {};
+    const done = new Promise<void>((resolve) => {
+      marked = resolve;
+    });
+    const onNotice = (notice: Notification) => {
+      if (notice.channel !== "factory_rt" || !notice.payload) return;
+      const payload = JSON.parse(notice.payload);
+      if (payload.fin) marked();
+      else payloads.push(payload);
+    };
+    listener.on("notification", onNotice);
+    try {
+      await listener.query("LISTEN factory_rt");
+      await store.updateTask(task.id, { attempts: 1 });
+      await store.updateTask(task.id, { assignedRuntime: "codex" });
+      await store.updateTask(task.id, { assignedRuntime: "codex", attempts: 2 });
+      const now = new Date("2026-12-09T00:00:00Z");
+      const state = initialState("codex", "", now);
+      await store.putState(state);
+      await store.putState({ ...state, note: "Sin cambio de cuota" });
+      await store.putState({ ...state, status: "cooling_down" });
+      // Los avisos llegan en orden de commit: este marca el final.
+      await pool.query("SELECT pg_notify('factory_rt', '{\"fin\":true}')");
+      await Promise.race([done, new Promise((_, reject) => setTimeout(() => reject(new Error("sin marca de fin")), 5_000))]);
+      assert.deepEqual(payloads, [
+        { table: "factory_rt_tasks", op: "UPDATE", project, task: task.id, status: "queued" },
+        { table: "factory_runtime_state", op: "INSERT", project: null, task: null, status: "available" },
+        { table: "factory_runtime_state", op: "UPDATE", project: null, task: null, status: "cooling_down" },
+      ]);
+    } finally {
+      listener.off("notification", onNotice);
       try {
         await listener.query("UNLISTEN factory_rt");
       } finally {

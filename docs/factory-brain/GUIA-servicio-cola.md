@@ -11,7 +11,7 @@ sobrevive a reinicios y la CLI lo cambia sin tocar el proceso.
 
 ## Instalación
 
-Requiere la migración 015 (`factory db migrate` en una base de pruebas; en
+Requiere las migraciones 015 y 016 (`factory db migrate` en una base de pruebas; en
 producción, con la promoción).
 
 ```bash
