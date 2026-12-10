@@ -23,6 +23,7 @@ import type {
 import { createHash } from "node:crypto";
 import { BUILTIN_PROFILES } from "./profile-templates.js";
 import { recommendProfile } from "./profile-recommend.js";
+import { modelInCatalog } from "./routing.js";
 import { fail, ok, type ToolDef } from "./types.js";
 
 export interface MamRuntime {
@@ -519,8 +520,20 @@ export async function applyProfileFromStore(
         profile.assignments.find((item) => item.agentId === agentId) ??
         profile.assignments.find((item) => item.agentId === "factory") ??
         profile.assignments[0];
+      let listed: unknown = null;
+      if (assignment) {
+        try {
+          listed = await mam.runtime.model.list();
+        } catch {
+          // Sin catálogo se cambia la sesión como antes.
+        }
+      }
       if (!assignment) {
         warnings.push("El perfil no tiene asignaciones; no se cambió la sesión.");
+      } else if (modelInCatalog(listed, assignment.providerId, assignment.modelId) === false) {
+        warnings.push(
+          `${assignment.providerId}/${assignment.modelId} no está disponible (¿proveedor sin conectar?); la sesión sigue con su modelo.`,
+        );
       } else {
         await mam.runtime.session.switchModel({
           sessionID: options.sessionId,

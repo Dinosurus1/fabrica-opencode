@@ -215,3 +215,33 @@ test("el fallback de revisión excluye la familia del autor", () => {
   });
   assert.deepEqual(reviews, ["opencode/qwen-free"]);
 });
+
+test("modelInCatalog: proveedor sin conectar → false; catálogo ilegible → null", async () => {
+  const { modelInCatalog } = await import("./routing.js");
+  const catalog = [
+    { providerID: "opencode", id: "deepseek-v4.1-flash-free" },
+    { providerID: "ollama", modelID: "qwen4:35b-a3b-q4_K_M" },
+  ];
+  assert.equal(modelInCatalog(catalog, "opencode", "deepseek-v4.1-flash-free"), true);
+  assert.equal(modelInCatalog({ data: catalog }, "ollama", "qwen4:35b-a3b-q4_K_M"), true);
+  assert.equal(modelInCatalog(catalog, "opencode-go", "deepseek-v4.1-flash"), false);
+  assert.equal(modelInCatalog(catalog, "opencode", "deepseek-v4.1-flash"), false);
+  assert.equal(modelInCatalog([{ providerId: "openai", modelId: "gpt-6.1-sol" }], "openai", "gpt-6.1-sol"), true);
+  assert.equal(modelInCatalog([], "opencode", "x"), false);
+  assert.equal(modelInCatalog(null, "opencode", "x"), null);
+  assert.equal(modelInCatalog({ nada: 1 }, "opencode", "x"), null);
+});
+
+test("agentModelFrom: modelo propio del agente o null", async () => {
+  const { agentModelFrom } = await import("./routing.js");
+  const agents = {
+    data: [
+      { id: "factory", model: { providerID: "opencode", id: "deepseek-v4.1-flash-free", variant: "max" } },
+      { id: "plan" },
+    ],
+  };
+  assert.deepEqual(agentModelFrom(agents, "factory"), { providerID: "opencode", id: "deepseek-v4.1-flash-free", variant: "max" });
+  assert.equal(agentModelFrom(agents, "plan"), null);
+  assert.equal(agentModelFrom(agents, "otro"), null);
+  assert.equal(agentModelFrom(null, "factory"), null);
+});

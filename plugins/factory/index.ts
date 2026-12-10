@@ -31,6 +31,7 @@ import { createMemoryBridge } from "./memory-bridge.js";
 import { FactoryRpc } from "./rpc.js";
 import { createFactoryRpcHandlers } from "./rpc-handlers.js";
 import { redact } from "../../tools/factory/exec.js";
+import { agentModelFrom, modelInCatalog } from "../../tools/factory/routing.js";
 import type { ModelPrice, SessionUsageSnapshot } from "../../tools/factory/usage.js";
 
 const DEFAULT_DATABASE_URL = "postgres://opencode@127.0.0.1:5433/opencode_memory_dev";
@@ -314,6 +315,7 @@ export default Plugin.define({
     // La selección efectiva se resuelve por sesión/proyecto en cada prompt.
     // No se registra un transform global: aplicar un perfil ya no cambia los
     // agentes de otros proyectos del mismo servidor.
+    const unavailableWarned = new Set<string>();
     const sessionHook = await ctx.session.hook("prompt", async (input: any) => {
       try {
         const session = (await ctx.session.get({ sessionID: input.sessionID })) as Record<string, unknown>;
@@ -336,6 +338,37 @@ export default Plugin.define({
           String(current.providerID ?? "") === assignment.providerId &&
           String(current.id ?? "") === assignment.modelId &&
           (current.variant ? String(current.variant) : null) === (assignment.variant ?? null);
+        let listed: unknown = null;
+        try {
+          listed = await ctx.model.list();
+        } catch {
+          // Sin catálogo se aplica el perfil como antes.
+        }
+        if (modelInCatalog(listed, assignment.providerId, assignment.modelId) === false) {
+          // Modelo del perfil no disponible (proveedor sin conectar): se
+          // queda el del agente en vez de romper la sesión. Un aviso por modelo.
+          const ref = `${assignment.providerId}/${assignment.modelId}`;
+          if (!unavailableWarned.has(ref)) {
+            unavailableWarned.add(ref);
+            log(`perfil «${profile.name}»: ${ref} no está disponible; se usa el modelo del agente.`);
+          }
+          // Una sesión que ya quedó fijada a un modelo ausente (p. ej. por este
+          // perfil antes del arreglo) vuelve al modelo del agente si está.
+          const currentProvider = String(current.providerID ?? "");
+          if (currentProvider && modelInCatalog(listed, currentProvider, String(current.id ?? "")) === false) {
+            let agents: unknown = null;
+            try {
+              agents = await ctx.agent.list();
+            } catch {
+              // Sin lista de agentes no hay a qué volver.
+            }
+            const fallback = agentModelFrom(agents, agentId);
+            if (fallback && modelInCatalog(listed, fallback.providerID, fallback.id) === true) {
+              await ctx.session.switchModel({ sessionID: String(input.sessionID), model: fallback });
+            }
+          }
+          return;
+        }
         if (same) return;
         await ctx.session.switchModel({
           sessionID: String(input.sessionID),

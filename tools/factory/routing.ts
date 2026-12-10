@@ -53,6 +53,43 @@ export function formatModelRef(providerID: string, modelID: string, variant?: st
   return variant ? `${base}#${variant}` : base;
 }
 
+/**
+ * ¿Está `providerId/modelId` en el catálogo de `ctx.model.list()` (array o
+ * `{ data }`)? `null` si el catálogo no se puede leer: quien llama decide como
+ * antes. Sirve para no fijar a una sesión un modelo de un proveedor que no
+ * está conectado (p. ej. `opencode-go/*` sin la suscripción): OpenCode
+ * fallaría con «Model unavailable».
+ */
+export function modelInCatalog(listed: unknown, providerId: string, modelId: string): boolean | null {
+  const models = Array.isArray(listed) ? listed : (listed as { data?: unknown } | null | undefined)?.data;
+  if (!Array.isArray(models)) return null;
+  return models.some((item) => {
+    if (!item || typeof item !== "object") return false;
+    const candidate = item as Record<string, unknown>;
+    if (String(candidate.providerID ?? candidate.providerId ?? "") !== providerId) return false;
+    return [candidate.id, candidate.modelId, candidate.modelID].some((value) => String(value ?? "") === modelId);
+  });
+}
+
+/** Modelo propio de un agente según `ctx.agent.list()` (array o `{ data }`), o `null`. */
+export function agentModelFrom(
+  listed: unknown,
+  agentId: string,
+): { providerID: string; id: string; variant?: string } | null {
+  const agents = Array.isArray(listed) ? listed : (listed as { data?: unknown } | null | undefined)?.data;
+  if (!Array.isArray(agents) || !agentId) return null;
+  const agent = agents.find((item) => {
+    if (!item || typeof item !== "object") return false;
+    const raw = item as Record<string, unknown>;
+    return String(raw.id ?? raw.agentID ?? raw.name ?? "") === agentId;
+  }) as Record<string, unknown> | undefined;
+  const model = (agent?.model ?? null) as Record<string, unknown> | null;
+  const providerID = model?.providerID ? String(model.providerID) : "";
+  const id = String(model?.id ?? model?.modelID ?? "");
+  if (!providerID || !id) return null;
+  return { providerID, id, ...(model?.variant ? { variant: String(model.variant) } : {}) };
+}
+
 export const MODELS = {
   orchestrator: "opencode-go/deepseek-v4.1-flash",
   implementer: "opencode-go/glm-5.3-flash",

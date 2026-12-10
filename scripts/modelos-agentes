@@ -40,7 +40,8 @@ for f in "$root"/agents/*.md; do
     local) modelo="$local_" ;;
     go) modelo="${GO[$agente]:-}"; [[ -n "$modelo" ]] || { echo "sin modelo Go para $agente; se deja igual" >&2; continue; } ;;
   esac
-  sed -i "0,/^model: .*/s||model: ${modelo//|/\\|}|" "$f"
+  [[ "$modelo" =~ ^[A-Za-z0-9._:/#@-]+$ ]] || { echo "modelo no válido: $modelo" >&2; exit 2; }
+  sed -i "0,/^model: .*/s||model: ${modelo}|" "$f"
   printf '%-20s %s\n' "$agente" "$modelo"
 done
 echo "Reinicia OpenCode (y la consola) para que tome el cambio." >&2
