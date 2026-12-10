@@ -79,3 +79,27 @@ test("leerCupoCodex y leerCupoClaude leen los archivos del HOME", () => {
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test("leerCupoCodex: si la última lectura no trae la semanal, la busca en sesiones anteriores", () => {
+  const home = mkdtempSync(join(tmpdir(), "cupo-real-"));
+  try {
+    const dia = join(home, ".codex/sessions/2026/12/09");
+    mkdirSync(dia, { recursive: true });
+    const futuro = Math.floor(Date.now() / 1000) + 86_400;
+    const linea = (rl: unknown) => JSON.stringify({ payload: { rate_limits: rl } });
+    const vieja = join(dia, "rollout-a.jsonl");
+    const nueva = join(dia, "rollout-b.jsonl");
+    writeFileSync(vieja, `${linea({ primary: { used_percent: 5, window_minutes: 300, resets_at: futuro }, secondary: { used_percent: 97, window_minutes: 10080, resets_at: futuro + 86_400 } })}\n`);
+    writeFileSync(nueva, `${linea({ primary: { used_percent: 30, window_minutes: 300, resets_at: futuro } })}\n`);
+    const antes = new Date(Date.now() - 3_600_000);
+    utimesSync(vieja, antes, antes);
+    // 5 h de la más nueva; la semanal, de la anterior.
+    assert.deepEqual(leerCupoCodex({ HOME: home }).map((v) => [v.nombre, v.usado]), [["5h", 30], ["semanal", 97]]);
+    // Una semanal ya renovada no cuenta.
+    writeFileSync(vieja, `${linea({ secondary: { used_percent: 97, window_minutes: 10080, resets_at: 1_000 } })}\n`);
+    utimesSync(vieja, antes, antes);
+    assert.deepEqual(leerCupoCodex({ HOME: home }).map((v) => [v.nombre, v.usado]), [["5h", 30]]);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});

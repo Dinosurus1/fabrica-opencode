@@ -364,7 +364,12 @@ export function fallbackModelsForRole(
 
 /** Modelo principal del juego activo (gratis o Go, ver `modelPreset`) para el rol. */
 function fallbackGoModelForRole(role: SelectionRole, authorModel?: string): string {
-  if (role === "implementer") return MODELS.orchestrator;
+  if (role === "implementer") {
+    // Otra familia que la del modelo que falló: en el juego gratis el implementer y
+    // el orquestador son el mismo modelo, y reintentar con él no sirve.
+    const actual = authorModel ?? MODELS.implementer;
+    return [MODELS.orchestrator, MODELS.implementerEasy, MODELS.code].find((m) => !sameFamily(actual, m)) ?? MODELS.orchestrator;
+  }
   return routeReview(authorModel ?? MODELS.orchestrator, role);
 }
 

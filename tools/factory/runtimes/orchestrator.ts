@@ -358,10 +358,14 @@ function parseRoles(value: unknown, source: string): Partial<Record<TaskRole, st
 }
 
 async function git(cwd: string, args: string[], timeoutMs = 60_000): Promise<string> {
-  const result = await runArgv(["git", ...args], cwd, timeoutMs);
+  // Las listas de rutas alimentan el chequeo de alcance: con el tope por defecto (64 KB)
+  // se recortaba el centro y esas rutas no se revisaban. Tope amplio y, si aun así se
+  // recorta, error (fail-closed).
+  const result = await runArgv(["git", ...args], cwd, timeoutMs, { maxCaptureBytes: 16 * 1024 * 1024 });
   if (result.exitCode !== 0) {
     throw new Error(`git ${args.join(" ")} falló: ${tail(result.stderr || result.error || result.stdout, 600)}`);
   }
+  if (result.captureTruncated) throw new Error(`git ${args.join(" ")}: salida demasiado larga para revisarla entera.`);
   return result.stdout;
 }
 
@@ -991,12 +995,14 @@ export class Orchestrator {
   private async changedFiles(task: RtTask, worktree: string): Promise<string[]> {
     // Sin detección de renombres: mover src/x a docs/x cuenta como borrar src/x y crear
     // docs/x, así el alcance y reviewSkipPaths ven las dos rutas.
-    const committed = lines(await git(worktree, ["diff", "--name-only", "--no-renames", `${task.baseRef}...HEAD`]));
+    // Con -z, una ruta por NUL y sin comillas ni escapes: acentos, espacios o « -> » en
+    // un nombre no la parten ni la disfrazan.
+    const committed = (await git(worktree, ["diff", "--name-only", "-z", "--no-renames", `${task.baseRef}...HEAD`])).split("\0").filter(Boolean);
     // Sin recortar: el formato porcelain usa dos columnas de estado + espacio.
-    const pending = (await git(worktree, ["status", "--porcelain", "--untracked-files=all", "--no-renames"]))
-      .split(/\r?\n/)
-      .filter((line) => line.length > 3)
-      .flatMap((line) => line.slice(3).split(" -> "));
+    const pending = (await git(worktree, ["status", "--porcelain", "-z", "--untracked-files=all", "--no-renames"]))
+      .split("\0")
+      .filter((entry) => entry.length > 3)
+      .map((entry) => entry.slice(3));
     return [...new Set([...committed, ...pending])];
   }
 
@@ -1064,10 +1070,12 @@ export class Orchestrator {
     worktree: string,
     message: string,
   ): Promise<{ committed: boolean; sha: string | null; outside: string[]; patch: string | null; copy: string | null }> {
-    const pending = (await git(worktree, ["status", "--porcelain", "--untracked-files=all"]))
-      .split(/\r?\n/)
-      .filter((line) => line.length > 3)
-      .map((line) => line.slice(3).replace(/^.* -> /, "").replace(/^"(.*)"$/, "$1"));
+    // -z: rutas sin comillas ni escapes (un «guía.md» salía como "gu\303\255a.md" y `git add`
+    // no lo encontraba); sin renombres, como en changedFiles: las dos rutas pasan por el alcance.
+    const pending = (await git(worktree, ["status", "--porcelain", "-z", "--untracked-files=all", "--no-renames"]))
+      .split("\0")
+      .filter((entry) => entry.length > 3)
+      .map((entry) => entry.slice(3));
     const outside = this.outsideAllowed(task, pending);
     const inside = pending.filter((file) => !outside.includes(file));
     let patch: string | null = null;
@@ -1647,7 +1655,7 @@ export class Orchestrator {
         "La revisión rompió la independencia (misma familia o desconocida); usa --accept-same-family o permite la misma familia en el contrato (allowSameFamilyAudit).",
       );
     }
-    const files = lines(await git(this.projectPath, ["diff", "--name-only", `${task.baseRef}...${approval.sha}`]));
+    const files = (await git(this.projectPath, ["diff", "--name-only", "-z", "--no-renames", `${task.baseRef}...${approval.sha}`])).split("\0").filter(Boolean);
     const outside = this.outsideAllowed(task, files);
     if (outside.length > 0) throw new Error(`El diff toca archivos fuera de alcance: ${outside.join(", ")}`);
     await this.ensureIntegrationBranch();

@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { fallbackModelsForRole } from "./model-selection.js";
 import { agentBrief, REVIEW_SEVERITY } from "./runtimes/handoff.js";
 import { MODELS, MODELS_GO, MODELS_GRATIS, modelFamily, modelPreset, routeReview, sameFamily } from "./routing.js";
 
@@ -46,4 +47,20 @@ test("prompt de revisión: criterio de severidad P1/P2 y ronda de verificación"
   const brief = agentBrief({ task: review as never, reviewOfTask: parent as never, worktree: "/w", runtime: "codex", headless: true });
   for (const line of REVIEW_SEVERITY) assert.ok(brief.includes(line.trim()));
   assert.match(brief, /no explores el resto del repositorio/);
+});
+
+test("fallback del implementer: otra familia que el modelo que falló, también en el juego gratis", () => {
+  const previo = process.env.FACTORY_MODELOS;
+  try {
+    for (const juego of ["gratis", "go"] as const) {
+      process.env.FACTORY_MODELOS = juego;
+      const primero = fallbackModelsForRole("implementer", MODELS.implementer, "other")[0]!;
+      assert.equal(sameFamily(primero, MODELS.implementer), false, `${juego}: ${MODELS.implementer} → ${primero}`);
+    }
+    process.env.FACTORY_MODELOS = "go";
+    assert.equal(fallbackModelsForRole("implementer", MODELS_GO.implementer, "other")[0], MODELS_GO.orchestrator, "Go: sigue siendo el orquestador");
+  } finally {
+    if (previo === undefined) delete process.env.FACTORY_MODELOS;
+    else process.env.FACTORY_MODELOS = previo;
+  }
 });

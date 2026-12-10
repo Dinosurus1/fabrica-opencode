@@ -1319,3 +1319,42 @@ test("reviewSkipPaths: mover un archivo de fuera a docs/ no se salta la revisió
     ctx.cleanup();
   }
 });
+
+test("reviewSkipPaths: nombres con acentos, espacios o « -> » se leen enteros (git -z)", async () => {
+  const ctx = setup({ reviewSkipPaths: ["docs/**"] });
+  try {
+    const { task } = await ctx.orchestrator.enqueue({ ...hard, title: "Guías", filesAllowed: ["docs/**"] });
+    const claimed = await ctx.orchestrator.claim(task.id, "claude-code", { force: true });
+    await mkdir(join(claimed.worktree, "docs"), { recursive: true });
+    // Sin -z, git status los mostraría entre comillas con escapes ("docs/gu\303\255a.md") o partidos por « -> ».
+    writeFileSync(join(claimed.worktree, "docs/guía de uso.md"), "# Guía\n");
+    writeFileSync(join(claimed.worktree, "docs/a -> b.md"), "# Flecha\n");
+    await fillHandoff(claimed.worktree, task.id);
+    const done = await ctx.orchestrator.done(task.id);
+    assert.equal(done.decision, null, "solo docs/**: aprobada sin revisión de IA");
+    assert.equal(done.review.status, "integrated");
+    const files = execFileSync("git", ["-C", claimed.worktree, "show", "--name-only", "-z", "--format=", "HEAD"], { encoding: "utf8" }).split("\0").filter(Boolean);
+    assert.ok(files.includes("docs/guía de uso.md") && files.includes("docs/a -> b.md"), files.join(", "));
+    // La integración revisa el alcance con las mismas rutas: no las ve «fuera de alcance».
+    const merged = await ctx.orchestrator.integrate(task.id, { approve: true });
+    assert.equal(merged.status, "integrated");
+    assert.equal(readFileSync(join(ctx.repo, "docs/guía de uso.md"), "utf8"), "# Guía\n");
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("alcance: una entrega con más de 64 KB de rutas se revisa entera (sin recorte)", async () => {
+  const ctx = setup({ reviewSkipPaths: ["docs/**"] });
+  try {
+    const { task } = await ctx.orchestrator.enqueue({ ...hard, title: "Muchas", filesAllowed: ["docs/**"] });
+    const claimed = await ctx.orchestrator.claim(task.id, "claude-code", { force: true });
+    await mkdir(join(claimed.worktree, "docs"), { recursive: true });
+    for (let i = 0; i < 700; i++) writeFileSync(join(claimed.worktree, `docs/${String(i).padStart(4, "0")}-${"n".repeat(100)}.md`), "x\n");
+    await fillHandoff(claimed.worktree, task.id);
+    const done = await ctx.orchestrator.done(task.id);
+    assert.equal(done.decision, null, "todo en docs/**: sin «salida recortada» fuera de alcance");
+  } finally {
+    ctx.cleanup();
+  }
+});

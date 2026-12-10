@@ -10,6 +10,8 @@
 # Variables: FACTORY_MODELO_REVISION (por defecto opencode/deepseek-v4.1-flash-free),
 # FACTORY_REVISIONES_DIR (por defecto ~/.local/share/factory/revisiones).
 set -euo pipefail
+# El diff y el informe pueden llevar datos sensibles: solo los lee el dueño (600/700).
+umask 077
 
 usage() { sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 

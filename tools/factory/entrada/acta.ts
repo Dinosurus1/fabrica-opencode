@@ -68,9 +68,12 @@ function textoDeContenido(contenido: unknown, tipos: readonly string[]): string 
 /** ¿Es un pedido escrito por el dueño (no un resultado de herramienta ni un aviso del sistema)? */
 function esPedido(texto: string): boolean {
   const t = texto.trim();
-  // Fuera: avisos del sistema (<…>), interrupciones y las instrucciones que Codex inyecta como mensaje.
+  // Fuera: avisos del sistema, interrupciones y las instrucciones que Codex inyecta como mensaje.
   // También el prompt de entrada que arma la propia fábrica (relevo, Brain, skills).
-  return t.length > 0 && !t.startsWith("<") && !/^\[Request interrupted/.test(t) && !/^# AGENTS\.md instructions/.test(t) && !/Entras al proyecto «[^»]*» \(/.test(t) && !/^This session is being continued from a previous conversation/.test(t);
+  // Los avisos usan etiquetas con guion o guion bajo (<system-reminder>, <local-command-stdout>,
+  // <environment_context>); el HTML que pega el dueño (<div>, <button>) no, y sí cuenta como pedido.
+  const aviso = /^<[a-z]+[-_][\w-]*[\s>/]/i.test(t);
+  return t.length > 0 && !aviso && !/^\[Request interrupted/.test(t) && !/^# AGENTS\.md instructions/.test(t) && !/Entras al proyecto «[^»]*» \(/.test(t) && !/^This session is being continued from a previous conversation/.test(t);
 }
 
 /**
@@ -167,12 +170,16 @@ export function ultimoTranscript(agente: AgenteId, proyecto: Proyecto, env: Node
   // Codex guarda todas las sesiones juntas: solo las abiertas en este proyecto.
   for (const f of candidatos) {
     const buf = Buffer.alloc(64 * 1024);
-    const fd = openSync(f, "r");
     let leidos = 0;
     try {
-      leidos = readSync(fd, buf, 0, buf.length, 0);
-    } finally {
-      closeSync(fd);
+      const fd = openSync(f, "r");
+      try {
+        leidos = readSync(fd, buf, 0, buf.length, 0);
+      } finally {
+        closeSync(fd);
+      }
+    } catch {
+      continue; // Rotado o borrado entre el listado y la apertura.
     }
     const cwd = metaCodex(buf.subarray(0, leidos).toString("utf8"))?.cwd;
     if (cwd && dentroDe(cwd, proyecto.ruta)) return f;
@@ -190,11 +197,14 @@ async function git(ruta: string, args: string[], env: NodeJS.ProcessEnv): Promis
 }
 
 export async function estadoGit(ruta: string, env: NodeJS.ProcessEnv = process.env): Promise<string[]> {
-  if (!existsSync(join(ruta, ".git"))) return [];
+  // Vale también un proyecto registrado en una subcarpeta del repo.
+  if ((await git(ruta, ["rev-parse", "--is-inside-work-tree"], env)) !== "true") return [];
+  // `-- .`: en un proyecto registrado en una subcarpeta, solo lo suyo (no el resto del repo).
+  // core.quotePath=false: «docs/guía.md» tal cual, no "docs/gu\303\255a.md".
   const [rama, cambios, log] = await Promise.all([
     git(ruta, ["rev-parse", "--abbrev-ref", "HEAD"], env),
-    git(ruta, ["status", "--short", "--untracked-files=normal"], env),
-    git(ruta, ["log", "--oneline", "-5", "--no-decorate"], env),
+    git(ruta, ["-c", "core.quotePath=false", "status", "--short", "--untracked-files=normal", "--", "."], env),
+    git(ruta, ["log", "--oneline", "-5", "--no-decorate", "--", "."], env),
   ]);
   const lineas = cambios ? cambios.split("\n") : [];
   return [

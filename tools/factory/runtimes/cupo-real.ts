@@ -142,20 +142,34 @@ function sesionesCodex(raiz: string, now: Date, dias = 8): string[] {
   return archivos.sort((a, b) => b.mtime - a.mtime).map((a) => a.file);
 }
 
-export function leerCupoCodex(env: NodeJS.ProcessEnv = process.env, now = new Date()): VentanaCupo[] {
+export function leerCupoCodex(env: NodeJS.ProcessEnv = process.env, now = new Date(), extra = 10): VentanaCupo[] {
   const raiz = join(env.CODEX_HOME || join(env.HOME || homedir(), ".codex"), "sessions");
   if (!existsSync(raiz)) return [];
+  // Por ventana, la lectura vigente más reciente: si la última sesión no trae la
+  // semanal (o la de 5 h), se busca en las anteriores, como mucho `extra` más.
+  const porVentana = new Map<VentanaCupo["nombre"], VentanaCupo>();
+  let quedan = Number.POSITIVE_INFINITY;
   for (const file of sesionesCodex(raiz, now)) {
+    if (quedan-- <= 0) break;
     try {
       const rl = ultimoRateLimitsCodex(colaDeArchivo(file));
-      if (rl) return ventanasCodex(rl);
+      if (!rl) continue;
+      if (quedan === Number.POSITIVE_INFINITY) quedan = extra;
+      for (const v of ventanasCodex(rl)) if (!porVentana.has(v.nombre) && v.renueva > now) porVentana.set(v.nombre, v);
     } catch {
       // Sesión ilegible: se prueba la siguiente.
     }
+    if (porVentana.size === 2) break;
   }
-  return [];
+  return (["5h", "semanal"] as const).flatMap((n) => porVentana.get(n) ?? []);
 }
 
+/**
+ * Archivo que escribe `scripts/statusline-cupo` (barra de estado de Claude Code) y
+ * lee la cola. `FACTORY_CUPO_CLAUDE_FILE` tiene que valer lo mismo en los dos
+ * entornos (el de Claude Code y `servicio.env`), o en ninguno: si no, el cupo de
+ * Claude nunca bloquea.
+ */
 export function archivoCupoClaude(env: NodeJS.ProcessEnv = process.env): string {
   return env.FACTORY_CUPO_CLAUDE_FILE || join(env.HOME || homedir(), ".local/share/factory/cupo-claude.json");
 }

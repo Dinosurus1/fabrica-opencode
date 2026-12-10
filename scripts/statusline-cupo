@@ -10,7 +10,9 @@
 #
 # Activarlo (en ~/.claude/settings.json):
 #   "statusLine": { "type": "command", "command": "~/.config/opencode/scripts/statusline-cupo" }
-# Variable: FACTORY_CUPO_CLAUDE_FILE cambia el archivo de salida.
+# Variable: FACTORY_CUPO_CLAUDE_FILE cambia el archivo de salida. Si la usas, ponla
+# igual en el entorno de Claude Code y en ~/.config/factory/servicio.env (la cola):
+# con valores distintos, la cola no ve el cupo y Claude nunca se bloquea.
 set -u
 entrada="$(cat)"
 archivo="${FACTORY_CUPO_CLAUDE_FILE:-$HOME/.local/share/factory/cupo-claude.json}"

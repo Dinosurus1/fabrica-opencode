@@ -188,3 +188,46 @@ test("acta: al pasar el tope se recorta el contexto y se conservan el pedido y l
   assert.match(acta.texto, /Lo último que pidió el dueño:\nArregla el relevo/);
   assert.match(acta.texto, /\[2\] d{100}/);
 });
+
+test("acta: un pedido que empieza por HTML cuenta; un bloque <etiqueta>…</etiqueta> entero, no", () => {
+  const t = join(carpeta(), "html.jsonl");
+  writeFileSync(t, [claude("user", "<div class=\"x\"> no se ve, arréglalo"), claude("user", "<local-command-stdout>ok</local-command-stdout>")].join("\n"));
+  assert.equal(ultimosMensajes(t).pedido, "<div class=\"x\"> no se ve, arréglalo");
+  writeFileSync(t, [claude("user", "<div class=\"x\">arréglalo</div>"), claude("user", "<task-notification>listo</task-notification>")].join("\n"));
+  assert.equal(ultimosMensajes(t).pedido, "<div class=\"x\">arréglalo</div>", "HTML entero pegado por el dueño");
+  const lp = join(carpeta(), "last-prompt.jsonl");
+  writeFileSync(lp, JSON.stringify({ type: "last-prompt", lastPrompt: "<button> sin contraste" }));
+  assert.equal(ultimosMensajes(lp).pedido, "<button> sin contraste");
+});
+
+test("acta: git también en un proyecto registrado en una subcarpeta del repo", async () => {
+  const ruta = repo();
+  mkdirSync(join(ruta, "modulo"), { recursive: true });
+  writeFileSync(join(ruta, "modulo", "a.txt"), "x");
+  execFileSync("git", ["-C", ruta, "add", "modulo/a.txt"], { stdio: "ignore" });
+  execFileSync("git", ["-C", ruta, "commit", "-q", "-m", "feat: módulo"], { stdio: "ignore" });
+  writeFileSync(join(ruta, "modulo", "guía.md"), "x");
+  writeFileSync(join(ruta, "fuera.txt"), "x");
+  const lineas = await estadoGit(join(ruta, "modulo"), { PATH: process.env.PATH } as NodeJS.ProcessEnv);
+  assert.match(lineas[0] ?? "", /^Rama: /);
+  const texto = lineas.join("\n");
+  assert.match(texto, /\?\? guía\.md/, "rutas con acentos tal cual");
+  assert.doesNotMatch(texto, /fuera\.txt/, "solo los cambios de la subcarpeta");
+  assert.match(texto, /feat: módulo/);
+  assert.doesNotMatch(texto, /primer commit/, "solo los commits que tocan la subcarpeta");
+  assert.deepEqual(await estadoGit(carpeta(), { PATH: process.env.PATH, GIT_CEILING_DIRECTORIES: raiz } as NodeJS.ProcessEnv), []);
+});
+
+test("acta: con la sesión al máximo y el contexto lleno, no pasa del tope", async () => {
+  const ruta = repo();
+  for (let i = 0; i < 15; i++) writeFileSync(join(ruta, `nuevo-${i}-${"n".repeat(150)}.txt`), "x");
+  const home = carpeta();
+  const env = { HOME: home, FACTORY_HOME: join(home, "factory"), PATH: process.env.PATH } as NodeJS.ProcessEnv;
+  const t = join(carpeta(), "s.jsonl");
+  writeFileSync(t, [claude("user", "p".repeat(5000)), claude("assistant", "c".repeat(5000)), claude("assistant", "d".repeat(5000))].join("\n"));
+  const cola = async () => Array.from({ length: 12 }, (_, i) => `tarea-${i} ${"q".repeat(200)}`);
+  const proyecto = nuevoProyecto(ruta, { nombre: "N".repeat(300) });
+  const acta = await armarActa(proyecto, { agente: "claude", mensaje: "m".repeat(5000), renueva: null, transcript: t }, env, { cola, guardar: false });
+  assert.ok(acta.texto.length <= 6_000, `largo ${acta.texto.length}`);
+  assert.match(acta.texto, /\[2\] …?d{100}/);
+});
