@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Barra de estado de Claude Code que además guarda el cupo real de la cuenta
+# para la cola de la fábrica (tools/factory/runtimes/cupo-real.ts).
+#
+# Claude Code le pasa por stdin un JSON con `rate_limits.five_hour` y
+# `rate_limits.seven_day` (`used_percentage` 0–100, `resets_at` en segundos
+# Unix; solo en planes Pro/Max y tras la primera respuesta de la sesión).
+# Este script lo copia a ~/.local/share/factory/cupo-claude.json y pinta:
+#   [Opus 5.5] ctx 12% · 5h 34% · sem 41%
+#
+# Activarlo (en ~/.claude/settings.json):
+#   "statusLine": { "type": "command", "command": "~/.config/opencode/scripts/statusline-cupo" }
+# Variable: FACTORY_CUPO_CLAUDE_FILE cambia el archivo de salida.
+set -u
+entrada="$(cat)"
+archivo="${FACTORY_CUPO_CLAUDE_FILE:-$HOME/.local/share/factory/cupo-claude.json}"
+
+if printf '%s' "$entrada" | jq -e '.rate_limits.five_hour // .rate_limits.seven_day' >/dev/null 2>&1; then
+  mkdir -p "$(dirname "$archivo")"
+  tmp="$archivo.$$"
+  # Escritura atómica: la cola nunca lee un JSON a medias.
+  if printf '%s' "$entrada" | jq -c '{at: now | floor, rate_limits: {five_hour: .rate_limits.five_hour, seven_day: .rate_limits.seven_day}}' > "$tmp" 2>/dev/null; then
+    mv -f "$tmp" "$archivo"
+  else
+    rm -f "$tmp"
+  fi
+fi
+
+printf '%s' "$entrada" | jq -r '
+  def pct(x): if x == null then empty else "\(x | floor)%" end;
+  [ "[\(.model.display_name // "Claude")]",
+    (if .context_window.used_percentage != null then "ctx \(pct(.context_window.used_percentage))" else empty end),
+    (if .rate_limits.five_hour.used_percentage != null then "5h \(pct(.rate_limits.five_hour.used_percentage))" else empty end),
+    (if .rate_limits.seven_day.used_percentage != null then "sem \(pct(.rate_limits.seven_day.used_percentage))" else empty end)
+  ] | join(" · ")' 2>/dev/null || echo "[Claude]"

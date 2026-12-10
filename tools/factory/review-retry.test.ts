@@ -13,6 +13,9 @@ import { test } from "node:test";
 import type { ModelRecord } from "./mam-db.js";
 import { createSubtaskTools } from "./subtasks.js";
 
+// Estas pruebas fijan los modelos de OpenCode Go; el juego gratis tiene las suyas en routing-presets.test.ts.
+process.env.FACTORY_MODELOS = "go";
+
 const PLAN = "11111111-1111-4111-8111-111111111111";
 const TASK = "22222222-2222-4222-8222-222222222222";
 const GATE = "33333333-3333-4333-8333-333333333333";

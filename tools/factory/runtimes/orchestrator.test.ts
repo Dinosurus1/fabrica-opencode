@@ -1245,3 +1245,77 @@ test("preferRuntime: el orquestador del dueño va primero en arquitectura", asyn
   assert.deepEqual(preferRuntime(["antigravity:gemini-4-neon-high", "codex:gpt-6.1-sol", "claude-code:opus"], "claude-code"), ["claude-code:opus", "antigravity:gemini-4-neon-high", "codex:gpt-6.1-sol"]);
   assert.deepEqual(preferRuntime(["codex:gpt-6.1-sol"], "opencode"), ["opencode", "codex:gpt-6.1-sol"]);
 });
+
+// ---------------------------------------------------------------------------
+// Revisión barata (10-12): sin IA para rutas del contrato, cupo real de la cuenta
+
+test("reviewSkipPaths: una entrega solo de docs se aprueba sin revisor y sigue exigiendo el SHA", async () => {
+  const ctx = setup({ reviewSkipPaths: ["docs/**"] });
+  try {
+    const { task } = await ctx.orchestrator.enqueue({ ...hard, title: "Guía", filesAllowed: ["docs/guia.md"] });
+    const claimed = await ctx.orchestrator.claim(task.id, "claude-code", { force: true });
+    await mkdir(join(claimed.worktree, "docs"), { recursive: true });
+    writeFileSync(join(claimed.worktree, "docs/guia.md"), "# Guía\n");
+    await fillHandoff(claimed.worktree, task.id);
+    const done = await ctx.orchestrator.done(task.id);
+    assert.equal(done.decision, null);
+    assert.equal(done.review.status, "integrated");
+    const approval = await ctx.orchestrator.currentApproval(done.task);
+    assert.equal(approval.ok, true);
+    const events = await ctx.store.listEvents(task.id);
+    const review = events.find((event) => event.kind === "review");
+    assert.equal(review?.detail.skipped_ai, true);
+    assert.equal(review?.detail.reviewer_family, "compuertas");
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("reviewSkipPaths: si algo cae fuera de los globs, la revisión de IA se encola como siempre", async () => {
+  const ctx = setup({ reviewSkipPaths: ["docs/**"] });
+  try {
+    const { task } = await ctx.orchestrator.enqueue(hard);
+    const { done } = await deliver(ctx, task.id, "claude-code");
+    assert.notEqual(done.decision, null);
+    assert.equal(done.review.status, "queued");
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("cupo real: Codex por encima del tope semanal pasa a cooling_down hasta la renovación y no toma tareas", async () => {
+  const ctx = setup();
+  try {
+    const renueva = new Date(START.getTime() + 3 * 86_400_000);
+    const state = await ctx.orchestrator.syncCupoReal("codex", [
+      { nombre: "5h", usado: 10, renueva: new Date(START.getTime() + 3_600_000) },
+      { nombre: "semanal", usado: 99, renueva },
+    ]);
+    assert.equal(state?.status, "cooling_down");
+    assert.equal(state?.resumeAt?.getTime(), renueva.getTime());
+    assert.match(state?.note ?? "", /semanal 99%/);
+    const next = await ctx.orchestrator.next("codex");
+    assert.equal(next.claimed, null);
+    // Una lectura posterior por debajo del tope no desbloquea (el uso solo baja al renovarse).
+    assert.equal(await ctx.orchestrator.syncCupoReal("codex", [{ nombre: "semanal", usado: 5, renueva }]), null);
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("reviewSkipPaths: mover un archivo de fuera a docs/ no se salta la revisión (renombre = borrar + crear)", async () => {
+  const ctx = setup({ reviewSkipPaths: ["docs/**"] });
+  try {
+    const { task } = await ctx.orchestrator.enqueue({ ...hard, title: "Mover", filesAllowed: ["README.md", "docs/**"] });
+    const claimed = await ctx.orchestrator.claim(task.id, "claude-code", { force: true });
+    await mkdir(join(claimed.worktree, "docs"), { recursive: true });
+    execFileSync("git", ["-C", claimed.worktree, "mv", "README.md", "docs/README.md"]);
+    execFileSync("git", ["-C", claimed.worktree, "commit", "-q", "--no-verify", "-m", "mover"]);
+    await fillHandoff(claimed.worktree, task.id);
+    const done = await ctx.orchestrator.done(task.id);
+    assert.notEqual(done.decision, null, "README.md borrado no es docs/**: necesita revisión");
+    assert.equal(done.review.status, "queued");
+  } finally {
+    ctx.cleanup();
+  }
+});

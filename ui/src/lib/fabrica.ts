@@ -130,6 +130,8 @@ export const fabrica = {
   relevos: () => get<{ relevos: Relevo[] }>("relevos"),
   proyectos: () => get<{ proyectos: ProyectoRegistrado[] }>("proyectos"),
   brain: () => get<{ pendientes: Pendiente[] }>("brain"),
+  acta: (proyecto: string, agente: "claude" | "codex") =>
+    get<{ texto: string; conSesion: boolean }>(`acta?proyecto=${encodeURIComponent(proyecto)}&agente=${agente}`),
   eventos: (tarea: string) => get<{ eventos: EventoTarea[] }>(`eventos?tarea=${encodeURIComponent(tarea)}`),
   post: (path: string, body: unknown) =>
     jsonRequest<{ ok: true }>(`/api/fabrica/${path}`, {

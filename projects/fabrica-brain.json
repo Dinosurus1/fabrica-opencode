@@ -38,5 +38,8 @@
       "name": "osv-informativo",
       "command": "osv-scanner scan source -L plugins/factory/package-lock.json -L ui/package-lock.json 2>&1 | tail -15 || true"
     }
+  ],
+  "reviewSkipPaths": [
+    "docs/**"
   ]
 }

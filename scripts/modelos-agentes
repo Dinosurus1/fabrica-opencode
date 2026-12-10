@@ -44,4 +44,8 @@ for f in "$root"/agents/*.md; do
   sed -i "0,/^model: .*/s||model: ${modelo}|" "$f"
   printf '%-20s %s\n' "$agente" "$modelo"
 done
+# El ruteo de la fábrica (tools/factory/routing.ts) lee este archivo: local usa los gratis.
+mkdir -p "$HOME/.config/factory"
+if [[ "$modo" == go ]]; then echo go; else echo gratis; fi > "$HOME/.config/factory/modelos"
+echo "Ruteo de la fábrica: $(cat "$HOME/.config/factory/modelos") (~/.config/factory/modelos)." >&2
 echo "Reinicia OpenCode (y la consola) para que tome el cambio." >&2

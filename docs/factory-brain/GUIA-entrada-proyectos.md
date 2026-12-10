@@ -143,8 +143,31 @@ Al detectarlo:
    `n` segundos (como mucho un día). Sin terminal no hay a quién preguntar: solo
    sigue con la recomendada si `FACTORY_RELEVO_ESPERA_S` está definido.
 4. Abre al elegido en la misma terminal con un prompt de relevo: quién se quedó
-   sin cupo, cuándo se renueva y dónde está su transcript, para seguir con el
-   siguiente paso sin repetir trabajo. Como mucho 4 relevos encadenados.
+   sin cupo, cuándo se renueva, dónde está su transcript y el **acta del
+   relevo** (abajo), para seguir con el siguiente paso sin repetir trabajo.
+   Como mucho 4 relevos encadenados.
+
+### Acta del relevo
+
+Se arma sin IA, con datos verificables, y va en el prompt del siguiente agente
+(como mucho ~6 000 caracteres, más ~1 500 del resumen si hay modelo local; con secretos enmascarados; si no cabe, se recorta el contexto de git y de la cola, nunca el pedido del dueño ni lo último del agente):
+
+- git del proyecto: rama, cambios sin commit (15 como mucho) y últimos 5 commits;
+- archivos de relevo con su antigüedad (los de estado con más de 6 h salen
+  marcados como posiblemente desfasados; las reglas, `AGENTS.md`/`CLAUDE.md`, no);
+- la cola de la fábrica (tareas activas), si hay base de datos;
+- lo último que pidió el dueño y los dos últimos mensajes del agente agotado
+  (transcripts de Claude Code y de Codex; Antigravity y OpenCode no dejan uno
+  legible).
+
+Se guarda una copia en `~/.local/share/factory/actas/` (permisos 600, fuera de
+cualquier repo). Para un relevo a mano: `factory acta <proyecto> [--agente a]`.
+
+Resumen opcional con un modelo local: `FACTORY_ACTA_MODELO=ollama:gpt-oss:20b`
+(o cualquier modelo de `ollama list`; `FACTORY_OLLAMA_URL`, por defecto
+`http://127.0.0.1:11434`; `FACTORY_ACTA_ESPERA_S`, por defecto 90). El resumen va
+**encima** del acta, nunca en su lugar: si Ollama no responde, el acta sale
+igual. Nada sale de la máquina.
 
 Cada relevo queda en `~/.local/share/factory/relevos.jsonl` (sin contenido de
 la sesión). `FACTORY_RELEVO=0` lo desactiva. OpenCode no se vigila: DeepSeek se

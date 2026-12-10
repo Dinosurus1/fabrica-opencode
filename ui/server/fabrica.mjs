@@ -133,7 +133,7 @@ async function loadModules(repo, env = process.env) {
   // Asíncrono: la primera petición espera a la compilación sin bloquear al resto del servidor.
   if (existsSync(launcher)) await new Promise((done) => execFile(launcher, ["help"], { timeout: 180_000, env }, () => done()));
   const load = (rel) => import(pathToFileURL(join(build, rel)).href);
-  const [store, serviceCli, registro, brain, relevo, entrada, dueno] = await Promise.all([
+  const [store, serviceCli, registro, brain, relevo, entrada, dueno, acta] = await Promise.all([
     load("runtimes/store.js"),
     load("runtimes/service-cli.js"),
     load("entrada/registro.js"),
@@ -141,8 +141,9 @@ async function loadModules(repo, env = process.env) {
     load("entrada/relevo.js"),
     load("entrada/cli.js"),
     load("entrada/dueno.js"),
+    load("entrada/acta.js"),
   ]);
-  return { store, serviceCli, registro, brain, relevo, entrada, dueno };
+  return { store, serviceCli, registro, brain, relevo, entrada, dueno, acta };
 }
 
 /** Lo que el cliente necesita de una tarea (sin rutas de worktree ni ramas). */
@@ -372,6 +373,18 @@ export function createFabricaApi({ repo, env: envBase = process.env, deps = null
         return { slug: p.slug, nombre: p.nombre, ruta: p.ruta, cliente: p.cliente === true, relevo, siguiente };
       });
       return { proyectos };
+    },
+    "GET /api/fabrica/acta": async (ctx, _req, url) => {
+      // Acta de relevo a mano (git, relevo, cola y final de la última sesión del agente). Solo se muestra: no se guarda copia.
+      const { registro, acta } = ctx.modules;
+      const slug = url.searchParams.get("proyecto") ?? "";
+      const agente = url.searchParams.get("agente") ?? "claude";
+      if (!["claude", "codex"].includes(agente)) throw badRequest("Agente no válido: claude o codex.");
+      const proyecto = registro.listarProyectos(env).find((p) => p.slug === slug);
+      if (!proyecto) throw Object.assign(new Error("Proyecto no registrado."), { status: 404 });
+      const transcript = acta.ultimoTranscript(agente, proyecto, env);
+      const r = await acta.armarActa(proyecto, { agente, mensaje: "relevo a mano", renueva: null, transcript }, env, { guardar: false });
+      return { texto: r.texto, conSesion: transcript !== null };
     },
     "GET /api/fabrica/brain": async (ctx) => {
       const pendientes = ctx.modules.brain.listarPendientes(env).map((p) => ({

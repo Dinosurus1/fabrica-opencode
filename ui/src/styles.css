@@ -17,6 +17,8 @@
   --color-faint: #5d6673;
 
   --color-violet: #7c5cff;
+  /* Fondo de botón con texto blanco: 4,75:1 (#7c5cff daba 4,35:1, bajo AA). */
+  --color-violet-strong: #7455fa;
   --color-violet-soft: #a78bfa;
   --color-success: #3fb950;
   --color-danger: #f85149;
@@ -103,7 +105,7 @@
   }
 
   .btn-primary {
-    @apply inline-flex h-9 items-center justify-center gap-2 rounded-lg border border-violet/60 bg-violet px-3 text-sm font-medium text-white transition-colors hover:bg-violet-soft hover:text-carbon-950 disabled:cursor-not-allowed disabled:opacity-50;
+    @apply inline-flex h-9 items-center justify-center gap-2 rounded-lg border border-violet/60 bg-violet-strong px-3 text-sm font-medium text-white transition-colors hover:bg-violet-soft hover:text-carbon-950 disabled:cursor-not-allowed disabled:opacity-50;
   }
 
   .btn-ghost {

@@ -79,6 +79,10 @@ const modules = {
     rechazarPendiente: (id) => ({ id }),
   },
   dueno: { nombreDueno: () => "Dueño" },
+  acta: {
+    ultimoTranscript: (agente) => (agente === "codex" ? "/t/codex.jsonl" : null),
+    armarActa: async (p, limite, _env, deps) => ({ texto: `ACTA ${p.slug} ${limite.agente} ${limite.transcript} guardar=${deps.guardar}`, archivo: null, resumen: null }),
+  },
 };
 
 let server;
@@ -146,6 +150,15 @@ test("Brain: un fallo al aprobar llega al panel con su motivo (409), no como 500
   assert.doesNotMatch(interno.body.error, /token|JSON/, "un error desconocido no llega al navegador");
   const publico = await post("/api/fabrica/brain", { id: "p-publico", accion: "aprobar" });
   assert.equal(publico.body.error, "No se pudo activar el paquete x.");
+});
+
+test("acta: se arma sin guardar copia; valida agente y proyecto", async () => {
+  const ok = await get("/api/fabrica/acta?proyecto=demo&agente=codex");
+  assert.equal(ok.status, 200);
+  assert.deepEqual(ok.body, { texto: "ACTA demo codex /t/codex.jsonl guardar=false", conSesion: true });
+  assert.equal((await get("/api/fabrica/acta?proyecto=demo")).body.conSesion, false, "Claude por defecto, sin sesión");
+  assert.equal((await get("/api/fabrica/acta?proyecto=demo&agente=opencode")).status, 400);
+  assert.equal((await get("/api/fabrica/acta?proyecto=otro")).status, 404);
 });
 
 test("tareaPublica: sin rutas de worktree ni ramas", () => {

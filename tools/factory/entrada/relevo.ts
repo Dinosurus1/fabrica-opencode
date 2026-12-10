@@ -388,12 +388,13 @@ export function descendientes(pid: number): number[] {
 }
 
 /** Encabezado del primer mensaje del agente que releva. */
-export function encabezadoRelevo(limite: LimiteDetectado, ahora = new Date()): string {
+export function encabezadoRelevo(limite: LimiteDetectado, ahora = new Date(), acta: string | null = null): string {
   const hora = ahora.toLocaleTimeString("es-CO", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "America/Bogota" });
   return [
     `RELEVO AUTOMÁTICO: ${AGENTES[limite.agente].nombre} se quedó sin cupo a las ${hora}${limite.renueva ? ` (se renueva ${limite.renueva})` : ""}. Tú continúas como orquestador: no esperes a que vuelva.`,
+    ...(acta ? [`Debajo va el acta del relevo (git, cola y lo último de su sesión; copia en \`${acta}\`). Contrástala con el relevo del repo: lo más reciente manda.`] : []),
     limite.transcript
-      ? `Su sesión quedó en \`${limite.transcript}\` (JSONL): si el relevo no trae el siguiente paso exacto, lee solo el final de ese archivo para reconstruirlo; no repitas trabajo hecho.`
+      ? `Su sesión quedó en \`${limite.transcript}\` (JSONL): si el relevo y el acta no traen el siguiente paso exacto, lee solo el final de ese archivo para reconstruirlo; no repitas trabajo hecho.`
       : "Si el relevo no trae el siguiente paso exacto, reconstrúyelo con git status/log y los worktrees recientes; no repitas trabajo hecho.",
     "Empieza por el siguiente paso pendiente en lugar de preguntar qué hacemos, salvo que falte una decisión del dueño.",
     "",

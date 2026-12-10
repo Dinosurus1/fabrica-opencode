@@ -19,6 +19,7 @@ import type { MamRuntime } from "./mam.js";
 import type { PlanStore } from "./plan-db.js";
 import { redact, runArgv } from "./exec.js";
 import { worktreeRoot } from "./paths.js";
+import { MODELS_GRATIS, modelPreset } from "./routing.js";
 import { ok, type ToolDef } from "./types.js";
 
 export interface DoctorDeps {
@@ -34,7 +35,7 @@ export interface DoctorDeps {
   };
 }
 
-const EXPECTED_AGENTS: Record<string, string> = {
+const EXPECTED_AGENTS_GO: Record<string, string> = {
   factory: "opencode-go/deepseek-v4.1-flash",
   "plan-reviewer": "opencode-go/claude-haiku-5-5",
   implementer: "opencode-go/glm-5.3-flash",
@@ -48,6 +49,13 @@ const EXPECTED_AGENTS: Record<string, string> = {
   "devops-engineer": "opencode-go/glm-5.3",
   "memory-consolidator": "opencode-go/glm-5.3-flash",
 };
+
+/** Modelo esperado de cada agente según el juego activo (`scripts/modelos-agentes`). */
+function expectedAgents(): Record<string, string> {
+  if (modelPreset() === "go") return EXPECTED_AGENTS_GO;
+  const gratis = process.env.FACTORY_MODELO_GRATIS || MODELS_GRATIS.orchestrator;
+  return Object.fromEntries(Object.keys(EXPECTED_AGENTS_GO).map((agent) => [agent, gratis]));
+}
 
 const EXPECTED_TOOLS = [
   "project_detect",
@@ -419,7 +427,7 @@ export function createDoctorTools(deps: DoctorDeps): ToolDef[] {
           add("modelos", "error", error instanceof Error ? error.message : String(error));
         }
 
-        for (const [agentId, expected] of Object.entries(EXPECTED_AGENTS)) {
+        for (const [agentId, expected] of Object.entries(expectedAgents())) {
           const agent = agents.find((item) => item.id === agentId);
           if (!agent) {
             add(`agente:${agentId}`, "error", "no existe el agente");

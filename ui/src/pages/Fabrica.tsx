@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   ChevronDown,
   Copy,
+  FileText,
   KeyRound,
   Minus,
   OctagonAlert,
@@ -817,15 +818,85 @@ function CopiarComando({ texto }: { texto: string }) {
   );
 }
 
+function ActaModal({ proyecto, onClose }: { proyecto: ProyectoRegistrado; onClose: () => void }) {
+  const [agente, setAgente] = useState<"claude" | "codex">("claude");
+  const [copiado, setCopiado] = useState<"si" | "no" | null>(null);
+  const acta = useQuery({
+    queryKey: [...FABRICA_KEY, "acta", proyecto.slug, agente],
+    queryFn: () => fabrica.acta(proyecto.slug, agente),
+    staleTime: 30_000,
+  });
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      width="max-w-3xl"
+      title={`Acta de relevo · ${proyecto.nombre}`}
+      description="Git, relevo, cola y el final de la última sesión del agente. Pégala al agente que siga."
+      footer={
+        <>
+          <Button onClick={onClose}>Cerrar</Button>
+          <Button
+            variant="primary"
+            disabled={!acta.data}
+            onClick={() => {
+              // Sin contexto seguro (http sin localhost) no hay portapapeles: se avisa.
+              if (!navigator.clipboard) setCopiado("no");
+              else
+                navigator.clipboard
+                  .writeText(acta.data?.texto ?? "")
+                  .then(() => setCopiado("si"))
+                  .catch(() => setCopiado("no"));
+              window.setTimeout(() => setCopiado(null), 2_000);
+            }}
+          >
+            <Copy size={14} />
+            {copiado === "si" ? "Copiada" : copiado === "no" ? "No se pudo copiar" : "Copiar acta"}
+          </Button>
+        </>
+      }
+    >
+      <div className="mb-3 flex items-center gap-2 text-[12px] text-muted" role="radiogroup" aria-label="Sesión de">
+        Sesión de
+        {(["claude", "codex"] as const).map((a) => (
+          <Button key={a} variant={agente === a ? "primary" : "ghost"} role="radio" aria-checked={agente === a} onClick={() => setAgente(a)}>
+            {a === "claude" ? "Claude Code" : "Codex"}
+          </Button>
+        ))}
+      </div>
+      {acta.isLoading ? (
+        <p className="text-[12px] text-faint">Armando el acta…</p>
+      ) : acta.error ? (
+        <ErrorState error={acta.error} onRetry={() => acta.refetch()} />
+      ) : (
+        <>
+          {acta.data && !acta.data.conSesion ? (
+            <p className="mb-2 text-[11px] text-faint">Sin sesión reciente de ese agente en este proyecto: solo git, relevo y cola.</p>
+          ) : null}
+          <pre className="max-h-[60vh] overflow-auto whitespace-pre-wrap rounded-lg border border-line-soft bg-carbon-950 p-3 font-mono text-[11px] leading-5 text-muted">
+            {acta.data?.texto}
+          </pre>
+        </>
+      )}
+    </Modal>
+  );
+}
+
 function ProyectoFila({ proyecto }: { proyecto: ProyectoRegistrado }) {
   const [abierto, setAbierto] = useState(false);
+  const [acta, setActa] = useState(false);
   const siguiente = proyecto.siguiente?.replace(/`/g, "") ?? null;
   return (
     <li className="px-4 py-2.5">
       <div className="flex items-center gap-2">
         <span className="truncate text-sm text-ink">{proyecto.nombre}</span>
         {proyecto.cliente ? <Badge tone="violet">cliente</Badge> : null}
+        <Button variant="ghost" className="ml-auto" onClick={() => setActa(true)} title="Acta de relevo para pasar el trabajo a otro agente">
+          <FileText size={14} />
+          Acta
+        </Button>
       </div>
+      {acta ? <ActaModal proyecto={proyecto} onClose={() => setActa(false)} /> : null}
       {siguiente ? (
         <button
           type="button"

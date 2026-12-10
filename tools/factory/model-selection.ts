@@ -15,7 +15,7 @@ import type {
 import type { MamRuntime } from "./mam.js";
 import type { PlanTaskRecord } from "./plan-db.js";
 import { isSensitiveTask } from "./paths.js";
-import { formatModelRef, modelFamily, parseModelRef, sameFamily, type ReviewRole } from "./routing.js";
+import { formatModelRef, MODELS, modelFamily, parseModelRef, routeReview, sameFamily, type ReviewRole } from "./routing.js";
 
 export type WorkMode = "auto" | "manual" | "hybrid";
 export type SelectionRole = "implementer" | "security" | "code" | "qa";
@@ -338,7 +338,7 @@ export function freeCatalogModels(models: readonly ModelRecord[]): string[] {
 
 /**
  * Cadena de fallback de OpenCode:
- * Go agotado → free del catálogo → `openai/*` (solo si se permite) → Claude
+ * Modelo del juego activo (gratis o Go) → free del catálogo → `openai/*` (solo si se permite) → Claude
  * (solo verificado). En revisiones se excluye la familia del autor.
  */
 export function fallbackModelsForRole(
@@ -362,13 +362,10 @@ export function fallbackModelsForRole(
   return unique.filter((ref) => !sameFamily(authorModel, ref));
 }
 
+/** Modelo principal del juego activo (gratis o Go, ver `modelPreset`) para el rol. */
 function fallbackGoModelForRole(role: SelectionRole, authorModel?: string): string {
-  if (role === "implementer") return "opencode-go/deepseek-v4.1-flash";
-  const author = authorModel ?? "opencode-go/deepseek-v4.1-flash";
-  const family = modelFamily(author);
-  if (role === "code") return family === "claude" ? "opencode-go/deepseek-v4.1-flash" : "opencode-go/claude-haiku-5-5";
-  if (role === "security") return family === "glm" ? "opencode-go/deepseek-v4.1-flash" : "opencode-go/glm-5.3-flash";
-  return family === "minimax" ? "opencode-go/gpt-6-luna" : "opencode-go/minimax-m3";
+  if (role === "implementer") return MODELS.orchestrator;
+  return routeReview(authorModel ?? MODELS.orchestrator, role);
 }
 
 export function isQuotaError(error: unknown): boolean {

@@ -59,6 +59,7 @@ import {
 import { aplicarCierre, leerMemorias, parseCierre, promptCierre, reanudarHeadless, type ResultadoCierre } from "./cierre.js";
 import { isPeak } from "../runtimes/offpeak.js";
 import { extraerPrompt, guardarPrompt, promptRedactor, redactores } from "./gemini.js";
+import { armarActa, ultimoTranscript } from "./acta.js";
 import { cargarProyecto, detectarRelevo, guardarProyecto, listarProyectos, nuevoProyecto, relevoVigente, rutaRelevo, type Proyecto } from "./registro.js";
 import {
   agentSkillsHome,
@@ -88,7 +89,7 @@ import {
   type OpcionRelevo,
 } from "./relevo.js";
 
-export const COMANDOS_ENTRADA = ["fabrica", "proyectos", "registrar", "entrar", "chats", "skills", "prompt-gemini", "estado", "cerrar", "memoria", "agentes", "dueno"] as const;
+export const COMANDOS_ENTRADA = ["fabrica", "proyectos", "registrar", "entrar", "chats", "skills", "prompt-gemini", "estado", "acta", "cerrar", "memoria", "agentes", "dueno"] as const;
 
 export const HELP_ENTRADA = `Entrada (sin base de datos):
   fabrica                             menú: proyecto → estado → agente / chats / skills / prompt
@@ -98,6 +99,8 @@ export const HELP_ENTRADA = `Entrada (sin base de datos):
                                       status.md del Brain: projects/<slug> o local-only/<slug>)
                                       registra (o refresca el relevo de) un proyecto
   estado <proyecto>                   relevo, siguiente paso, skills, últimos chats y cupo de Gemini
+  acta <proyecto> [--agente a]        acta de relevo sin IA (git, cola, final de la última sesión de a);
+                                      FACTORY_ACTA_MODELO=ollama:gpt-oss:20b añade un resumen local
   entrar <proyecto> [--agente gemini|codex|claude|opencode] [--nuevo|--continuar|--chat <id>]
          [--modelo <m>] [--dry-run]   abre el agente en el proyecto (por defecto Gemini;
                                       si no tiene cupo, el siguiente de FACTORY_ENTRADA_ORDEN)
@@ -449,7 +452,15 @@ export async function entrar(proyecto: Proyecto, opts: EntrarOpts, env: NodeJS.P
   const agyProj = agente === "antigravity" ? (proyecto.antigravityProyecto ?? proyectoAntigravity(proyecto.ruta, env)) : null;
   const brain = { perfil: perfil(env), memoria: memoriaAgente(agente, env), conjunta: memoriaConjunta(env) };
   const base = contextoInicial(proyecto, relevo, globales, brain, env);
-  const inicial = conModoGemini(opts.relevoDe ? `${encabezadoRelevo(opts.relevoDe)}\n${base}` : base, opts.modoGemini, agente);
+  let cabecera = "";
+  if (opts.relevoDe && !opts.dryRun) {
+    console.error(env.FACTORY_ACTA_MODELO ? `Preparando el acta del relevo (resumen con ${env.FACTORY_ACTA_MODELO})…` : "Preparando el acta del relevo…");
+    const acta = await armarActa(proyecto, opts.relevoDe, env);
+    cabecera = `${encabezadoRelevo(opts.relevoDe, new Date(), acta.archivo)}\n${acta.texto}\n\n`;
+  } else if (opts.relevoDe) {
+    cabecera = `${encabezadoRelevo(opts.relevoDe)}\n`;
+  }
+  const inicial = conModoGemini(`${cabecera}${base}`, opts.modoGemini, agente);
   const l = lanzamiento(proyecto, agente, modo, inicial, { chat, modelo, antigravityProyecto: agyProj, cwd: cwdChat });
   if (opts.dryRun) {
     console.log(JSON.stringify(l, null, 2));
@@ -1052,6 +1063,14 @@ export async function mainEntrada(argv: string[], contracts: string | null = nul
     case "estado":
       console.log(await estado(proyecto, env, await leerUsoAntigravity(env)));
       return 0;
+    case "acta": {
+      // Relevo a mano: el último transcript del agente (si lo hay) en este proyecto.
+      const agente = a.flags.get("agente") ? agenteArg(str(a, "agente")) : "claude";
+      const acta = await armarActa(proyecto, { agente, mensaje: "relevo a mano", renueva: null, transcript: ultimoTranscript(agente, proyecto, env) }, env);
+      console.log(acta.texto);
+      if (acta.archivo) console.error(`\n(copia en ${acta.archivo})`);
+      return 0;
+    }
     case "chats": {
       const agentes = a.flags.get("agente") ? [agenteArg(str(a, "agente"))] : undefined;
       const chats = await chatsDelProyecto(proyecto, env, agentes, a.flags.has("cola"));

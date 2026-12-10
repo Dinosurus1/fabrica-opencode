@@ -135,6 +135,16 @@ const HEADLESS_NOTE = [
   "Edita solo los archivos permitidos y deja el HANDOFF con las siete secciones completas.",
 ].join("\n");
 
+/**
+ * Criterio por defecto de toda revisión de la cola. Sin él, cada ronda
+ * encontraba un truco adversarial nuevo y pedía cambios (G1: 43 rondas el 09-12).
+ */
+export const REVIEW_SEVERITY = [
+  "   Severidad: **P1** = defecto que un uso normal puede provocar (resultado incorrecto, caída, pérdida de datos, seguridad explotable sin trucos rebuscados) o un criterio de aceptación incumplido.",
+  "   Todo lo demás es **P2** (casos adversariales rebuscados, estilo, mejoras, pruebas que faltan): anótalo como P2; no bloquea. `changes_requested` solo con al menos un P1.",
+  "   Si el HANDOFF ya trae secciones «Revisión … · cambios solicitados», esta ronda es de verificación: comprueba que se atendieron esos P1 y que el cambio nuevo no rompe nada; no abras frentes nuevos salvo un P1 evidente.",
+];
+
 const HEADLESS_REVIEW_NOTE = [
   "",
   "Modo headless: NO ejecutes el comando `factory` ni edites archivos.",
@@ -169,6 +179,8 @@ export function agentBrief({ task, worktree, runtime, reviewOfTask, headless, no
       "2. No edites archivos.",
       `   El \`${handoffPath(reviewOfTask)}\` forma parte del protocolo de la fábrica y siempre está permitido: no es un hallazgo.`,
       "   Los fallos del entorno de revisión (sin red local, sin Docker, EROFS) no son defectos del diff: anótalos como límite, no como hallazgo.",
+      "   Limítate al diff y a lo que toca; no explores el resto del repositorio.",
+      ...REVIEW_SEVERITY,
       `3. Emite el veredicto: \`factory review ${id} --verdict approved|changes_requested --notes "<hallazgos>"\`.`,
       ...forbidden,
       ...testing,

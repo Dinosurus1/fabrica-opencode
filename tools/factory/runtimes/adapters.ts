@@ -369,7 +369,9 @@ export class CodexAdapter extends BaseAdapter {
     const argv = ["codex", "exec", "-C", request.worktree, "-s", "workspace-write", "--json"];
     if (request.model) argv.push("-m", request.model);
     // Esfuerzo opcional (low|medium|high|xhigh); sin él manda ~/.codex/config.toml.
-    const effort = this.env.FACTORY_CODEX_EFFORT;
+    // Las revisiones van con su propio esfuerzo (por defecto medium): leen un diff
+    // acotado y en xhigh gastaban la semana de Codex en pocas rondas.
+    const effort = request.role === "review" ? (this.env.FACTORY_CODEX_REVIEW_EFFORT ?? "medium") : this.env.FACTORY_CODEX_EFFORT;
     if (effort && /^(low|medium|high|xhigh|max)$/.test(effort)) argv.push("-c", `model_reasoning_effort="${effort}"`);
     if (this.lastMessageFile) argv.push("-o", this.lastMessageFile);
     argv.push(request.prompt);

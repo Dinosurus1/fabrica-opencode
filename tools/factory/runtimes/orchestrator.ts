@@ -30,6 +30,7 @@ import {
 } from "./handoff.js";
 import { detectLimitSignal, type LimitSignal } from "./limits.js";
 import { AGY_GROUP_GEMINI, AGY_GROUP_OTHER, stateFromAgyUsage, type CuotaAgy } from "./antigravity.js";
+import { stateFromCupoReal, type VentanaCupo } from "./cupo-real.js";
 import {
   AUDITOR_PREFIX,
   decide,
@@ -106,6 +107,13 @@ export interface ProjectConfig {
    * al dueño. Sin valor: `FACTORY_MAX_REVIEW_ROUNDS`, y si tampoco existe, 3.
    */
   maxReviewRounds?: number | null;
+  /**
+   * Globs que no necesitan revisión de IA (p. ej. `docs/` entero y los `.md`): si
+   * toda la entrega cae dentro, se aprueba sin revisor y deciden las compuertas
+   * al integrar. Sin valor, todo se revisa. No incluir tests: una prueba
+   * debilitada pasa las compuertas.
+   */
+  reviewSkipPaths?: string[];
   /** Cadenas propias por rol (sustituyen a la matriz por defecto). */
   roles?: Partial<Record<TaskRole, string[]>>;
 }
@@ -333,6 +341,7 @@ export async function loadProjectConfig(projectPath: string, contractsDir?: stri
     auditor: raw.auditor ? parseAuditorList(raw.auditor, file) : [],
     allowSameFamilyAudit: typeof raw.allowSameFamilyAudit === "boolean" ? raw.allowSameFamilyAudit : null,
     maxReviewRounds: typeof raw.maxReviewRounds === "number" ? raw.maxReviewRounds : null,
+    reviewSkipPaths: Array.isArray(raw.reviewSkipPaths) ? raw.reviewSkipPaths.map(String).filter(Boolean) : [],
     roles: parseRoles(raw.roles, file),
   };
 }
@@ -589,6 +598,26 @@ export class Orchestrator {
       out.push(state);
     }
     return out;
+  }
+
+  /**
+   * Cupo real de la cuenta (Codex o Claude Code, ver `cupo-real.ts`): si una
+   * ventana vigente pasa su tope, el runtime pasa a `cooling_down` hasta que se
+   * renueve. Nunca desbloquea: sin datos o por debajo del tope no toca nada.
+   */
+  async syncCupoReal(runtime: "claude-code" | "codex", ventanas: VentanaCupo[]): Promise<RuntimeState | null> {
+    const now = this.now();
+    const current = await this.state(runtime, "");
+    const state = stateFromCupoReal(current, runtime, ventanas, now, this.env);
+    if (!state) return null;
+    await this.store.putState(state);
+    await this.store.addEvent({
+      taskId: null,
+      runtime,
+      kind: "limit_hit",
+      detail: { group: "", kind: "quota", message: state.note, resume_at: state.resumeAt?.toISOString() ?? null, source: "observed", estimate: false },
+    });
+    return state;
   }
 
   async setResume(runtime: RuntimeId, group: string, resumeAt: Date): Promise<RuntimeState> {
@@ -960,12 +989,14 @@ export class Orchestrator {
 
   /** Archivos cambiados respecto a la base, incluidos los no commiteados. */
   private async changedFiles(task: RtTask, worktree: string): Promise<string[]> {
-    const committed = lines(await git(worktree, ["diff", "--name-only", `${task.baseRef}...HEAD`]));
+    // Sin detección de renombres: mover src/x a docs/x cuenta como borrar src/x y crear
+    // docs/x, así el alcance y reviewSkipPaths ven las dos rutas.
+    const committed = lines(await git(worktree, ["diff", "--name-only", "--no-renames", `${task.baseRef}...HEAD`]));
     // Sin recortar: el formato porcelain usa dos columnas de estado + espacio.
-    const pending = (await git(worktree, ["status", "--porcelain", "--untracked-files=all"]))
+    const pending = (await git(worktree, ["status", "--porcelain", "--untracked-files=all", "--no-renames"]))
       .split(/\r?\n/)
       .filter((line) => line.length > 3)
-      .map((line) => line.slice(3).replace(/^.* -> /, ""));
+      .flatMap((line) => line.slice(3).split(" -> "));
     return [...new Set([...committed, ...pending])];
   }
 
@@ -1074,7 +1105,8 @@ export class Orchestrator {
   }
 
   /** Cierra el trabajo de un runtime: HANDOFF válido, checkpoint, revisión. */
-  async done(taskIdOrPrefix: string): Promise<{ task: RtTask; review: RtTask; decision: Decision }> {
+  /** `decision` es `null` cuando la entrega no necesita revisión de IA (`reviewSkipPaths`). */
+  async done(taskIdOrPrefix: string): Promise<{ task: RtTask; review: RtTask; decision: Decision | null }> {
     const { task, claim } = await this.requireClaim(taskIdOrPrefix);
     if (task.role === "review") throw new Error("Las revisiones se cierran con `factory review`.");
     const handoff = await this.readHandoff(task, claim.worktree);
@@ -1122,6 +1154,30 @@ export class Orchestrator {
       authorRuntime: claim.runtime,
       authorModel,
     });
+    const skip = this.config.reviewSkipPaths ?? [];
+    const own = handoffPath(task);
+    const delivered = files.filter((file) => file !== own);
+    if (skip.length > 0 && delivered.length > 0 && delivered.every((file) => skip.some((glob) => matchesGlob(glob, file)))) {
+      // Solo documentación (u otro patrón del contrato): una revisión de IA no aporta
+      // y gasta cupo. La integración exige igual compuertas verdes sobre este SHA.
+      await this.store.updateTask(review.id, { status: "integrated", independence: "ok" });
+      await this.store.addEvent({
+        taskId: task.id,
+        runtime: null,
+        kind: "review",
+        detail: {
+          review_task: review.id,
+          verdict: "approved",
+          sha,
+          notes: `Sin revisión de IA: la entrega solo toca rutas de reviewSkipPaths (${delivered.join(", ")}); deciden las compuertas.`,
+          reviewer_family: "compuertas",
+          author_family: targetFamily({ runtime: claim.runtime, model: authorModel }),
+          independence: "ok",
+          skipped_ai: true,
+        },
+      });
+      return { task: updated, review: (await this.store.getTask(review.id))!, decision: null };
+    }
     const decision = await this.route(review.id);
     return { task: updated, review: (await this.store.getTask(review.id))!, decision };
   }

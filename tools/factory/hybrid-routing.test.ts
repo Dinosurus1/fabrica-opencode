@@ -4,6 +4,9 @@ import type { ExecutionProfileWithAssignments, ModelRecord } from "./mam-db.js";
 import { selectModel, isQuotaError, fallbackModelForRole, fallbackModelsForRole, type ModelSelectionInput } from "./model-selection.js";
 import { formatModelRef, modelFamily, parseModelRef, sameFamily } from "./routing.js";
 
+// Estas pruebas fijan los modelos de OpenCode Go; el juego gratis tiene las suyas en routing-presets.test.ts.
+process.env.FACTORY_MODELOS = "go";
+
 function model(overrides: Partial<ModelRecord> & Pick<ModelRecord, "providerId" | "modelId">): ModelRecord {
   return {
     name: overrides.modelId,

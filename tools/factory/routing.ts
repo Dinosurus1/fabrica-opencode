@@ -9,6 +9,10 @@
  * como no independiente y el revisor se rechaza.
  */
 
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
 export type ModelFamily =
   | "deepseek"
   | "glm"
@@ -90,7 +94,24 @@ export function agentModelFrom(
   return { providerID, id, ...(model?.variant ? { variant: String(model.variant) } : {}) };
 }
 
-export const MODELS = {
+export type ModelSlot =
+  | "orchestrator"
+  | "implementer"
+  | "implementerEasy"
+  | "security"
+  | "code"
+  | "qa"
+  | "qaEasy"
+  | "plan"
+  | "planFallback"
+  | "securityImportant"
+  | "codeImportant"
+  | "escalation"
+  | "escalationFallback";
+export type ModelSet = Readonly<Record<ModelSlot, string>>;
+
+/** OpenCode Go (suscripción de pago). */
+export const MODELS_GO: ModelSet = {
   orchestrator: "opencode-go/deepseek-v4.1-flash",
   implementer: "opencode-go/glm-5.3-flash",
   implementerEasy: "opencode-go/gpt-6-luna",
@@ -104,7 +125,63 @@ export const MODELS = {
   codeImportant: "openai/gpt-6.1-sol#medium",
   escalation: "openai/gpt-6.1-sol#medium",
   escalationFallback: "opencode-go/kimi-k2.7-code",
-} as const;
+};
+
+/**
+ * Modelos gratuitos de OpenCode (sin suscripción). Tres familias distintas
+ * (deepseek, mimo, hy) para que autor y revisor nunca coincidan. Lo «importante»
+ * sigue en GPT (cuenta de ChatGPT); si se agota, la cadena de respaldo pasa a free.
+ */
+export const MODELS_GRATIS: ModelSet = {
+  orchestrator: "opencode/deepseek-v4.1-flash-free",
+  implementer: "opencode/deepseek-v4.1-flash-free",
+  implementerEasy: "opencode/hy4-flash-free",
+  security: "opencode/mimo-v2.6-flash-free",
+  code: "opencode/mimo-v2.6-flash-free",
+  qa: "opencode/hy4-flash-free",
+  qaEasy: "opencode/mimo-v2.6-flash-free",
+  plan: "opencode/mimo-v2.6-flash-free",
+  planFallback: "opencode/deepseek-v4.1-flash-free",
+  securityImportant: "openai/gpt-6.1-sol#medium",
+  codeImportant: "openai/gpt-6.1-sol#medium",
+  escalation: "openai/gpt-6.1-sol#medium",
+  escalationFallback: "opencode/deepseek-v4.1-flash-free",
+};
+
+export type ModelPreset = "gratis" | "go";
+
+/** Archivo que escribe `scripts/modelos-agentes` con el juego activo. */
+export function modelPresetFile(env: NodeJS.ProcessEnv = process.env): string {
+  return join(env.HOME || homedir(), ".config/factory/modelos");
+}
+
+/**
+ * Juego de modelos activo: `FACTORY_MODELOS` (gratis|go), si no el archivo de
+ * `scripts/modelos-agentes`, y si no `gratis` (funciona sin suscripción).
+ */
+export function modelPreset(env: NodeJS.ProcessEnv = process.env): ModelPreset {
+  const fromEnv = env.FACTORY_MODELOS?.trim();
+  if (fromEnv === "go" || fromEnv === "gratis") return fromEnv;
+  try {
+    const fromFile = readFileSync(modelPresetFile(env), "utf8").trim();
+    if (fromFile === "go" || fromFile === "gratis") return fromFile;
+  } catch {
+    // Sin archivo: valor por defecto.
+  }
+  return "gratis";
+}
+
+export function modelsFor(preset: ModelPreset): ModelSet {
+  return preset === "go" ? MODELS_GO : MODELS_GRATIS;
+}
+
+/** Modelos del juego activo; se resuelve en cada lectura (cambiar de juego no exige reiniciar). */
+export const MODELS: ModelSet = Object.defineProperties(
+  {},
+  Object.fromEntries(
+    (Object.keys(MODELS_GRATIS) as ModelSlot[]).map((slot) => [slot, { enumerable: true, get: () => modelsFor(modelPreset())[slot] }]),
+  ),
+) as ModelSet;
 
 export function modelFamily(model: string): ModelFamily {
   const id = parseModelRef(model).modelID.toLowerCase();
@@ -132,24 +209,29 @@ export function sameFamily(left: string, right: string): boolean {
   return a === b;
 }
 
+/** Primer candidato de otra familia que el autor; si ninguno lo es, el primero (como antes). */
+function otherFamilyThan(author: string, ...candidates: string[]): string {
+  return candidates.find((model) => !sameFamily(author, model)) ?? candidates[0]!;
+}
+
 function securityFor(author: string, important: boolean): string {
   if (important && modelFamily(author) !== "gpt") return MODELS.securityImportant;
-  return modelFamily(author) === "glm" ? MODELS.orchestrator : MODELS.security;
+  return otherFamilyThan(author, MODELS.security, MODELS.orchestrator, MODELS.qa);
 }
 
 function codeFor(author: string, important: boolean): string {
   if (important && modelFamily(author) !== "gpt") return MODELS.codeImportant;
-  return modelFamily(author) === "claude" ? MODELS.orchestrator : MODELS.code;
+  return otherFamilyThan(author, MODELS.code, MODELS.orchestrator, MODELS.qa);
 }
 
 function qaFor(author: string): string {
-  return modelFamily(author) === "minimax" ? MODELS.qaEasy : MODELS.qa;
+  return otherFamilyThan(author, MODELS.qa, MODELS.qaEasy, MODELS.orchestrator);
 }
 
 /**
  * Devuelve el modelo del revisor. `plan` usa el orquestador como autor.
  * `important` activa GPT para revisiones de código/seguridad y planes cuando
- * el autor no es GPT; si el autor es GPT, cae a un modelo Go de otra familia.
+ * el autor no es GPT; si el autor es GPT, cae a un modelo de otra familia.
  */
 export function routeReview(authorModel: string, role: ReviewRole, important = false): string {
   const author = authorModel.trim() || MODELS.orchestrator;
@@ -161,7 +243,7 @@ export function routeReview(authorModel: string, role: ReviewRole, important = f
     case "qa":
       return qaFor(author);
     case "plan":
-      return modelFamily(author) === "gpt" ? MODELS.planFallback : MODELS.plan;
+      return otherFamilyThan(author, MODELS.plan, MODELS.planFallback);
   }
 }
 

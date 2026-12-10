@@ -23,6 +23,7 @@ import { createAdapters, detectInstalledRuntimes, type RuntimeAdapter } from "./
 import { leerConfigAgentes, RUNTIME_DE_AGENTE } from "../entrada/agentes.js";
 import { nombreDueno } from "../entrada/dueno.js";
 import { leerUsoAgy } from "./antigravity.js";
+import { leerCupoReal } from "./cupo-real.js";
 import { dispatchOnce, guardsFromEnv } from "./dispatch.js";
 import { shortId } from "./handoff.js";
 import { loadProjectConfig, Orchestrator, resolveRuntimeSettings, type RuntimeSettings } from "./orchestrator.js";
@@ -542,7 +543,13 @@ async function runServicioLocked(store: RtStore, ctx: ServicioContext): Promise<
       subscribePg(() => new pg.Client({ connectionString: ctx.url, application_name: "factory-servicio-listen" }), listener, log),
     lockRuntime: (runtime) => lockRuntimePg(ctx.pool, runtime),
     async beforeDispatch(runtime, orchestrators) {
-      if (runtime !== "antigravity" || !orchestrators[0]) return;
+      if (!orchestrators[0]) return;
+      if (runtime === "codex" || runtime === "claude-code") {
+        // Cupo real de la cuenta (la misma que usa el dueño a mano): estado global, basta un orquestador.
+        await orchestrators[0].syncCupoReal(runtime, leerCupoReal(runtime));
+        return;
+      }
+      if (runtime !== "antigravity") return;
       const cuota = await leerUsoAgy();
       if (cuota.length > 0) await orchestrators[0].syncAntigravityQuota(cuota);
     },
@@ -653,6 +660,9 @@ export async function main(argv: string[]): Promise<number> {
           if (runtime === "antigravity" && orchestrators[0]) {
             const cuota = await leerUsoAgy();
             if (cuota.length > 0) await orchestrators[0].syncAntigravityQuota(cuota);
+          }
+          if ((runtime === "codex" || runtime === "claude-code") && orchestrators[0]) {
+            await orchestrators[0].syncCupoReal(runtime, leerCupoReal(runtime));
           }
           const outcome = await dispatchOnce(orchestrators, runtime, guards);
           console.log(JSON.stringify({ at: new Date().toISOString(), runtime, ...outcome }));
@@ -776,7 +786,9 @@ export async function main(argv: string[]): Promise<number> {
         print(
           json
             ? out
-            : `${shortId(out.task.id)} lista para revisión. Revisión ${shortId(out.review.id)} → ${out.review.assignedRuntime ?? out.review.status} · ${out.decision.action === "assign" ? out.decision.reason : out.decision.reason}`,
+            : out.decision
+              ? `${shortId(out.task.id)} lista para revisión. Revisión ${shortId(out.review.id)} → ${out.review.assignedRuntime ?? out.review.status} · ${out.decision.reason}`
+              : `${shortId(out.task.id)} aprobada sin revisión de IA (solo rutas de reviewSkipPaths); la integración exige compuertas verdes.`,
           json,
         );
         return 0;
