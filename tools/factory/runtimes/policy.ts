@@ -254,6 +254,8 @@ export function decide(input: DecideInput): Decision {
   const resumeCandidates: Date[] = [];
   let nearLimitBackup: Decision | null = null;
   let sameFamilyBackup: Target | null = null;
+  /** Familia del autor sin cupo u horario: no aporta hora de vuelta si no se permite esa familia. */
+  let sameFamilyWaiting: Target | null = null;
 
   for (const target of chain) {
     const label = formatTarget(target);
@@ -286,20 +288,27 @@ export function decide(input: DecideInput): Decision {
       skipped.push(`${label}: disabled`);
       continue;
     }
+    const sameFamily = Boolean(input.authorFamily && input.authorFamily !== "other" && targetFamily(target) === input.authorFamily);
+    // Si no se acepta la familia del autor, su hora de vuelta no sirve: la tarea
+    // se aparcaría hasta esa hora para saltarla otra vez por familia al despertar.
+    const resumeCounts = !sameFamily || input.allowSameFamily === true;
+    const familyNote = sameFamily && !resumeCounts ? " (misma familia que el autor)" : "";
     // También se aplica al modelo directo escrito a mano: no permite eludir el alias.
     if ((target.offPeakOnly || group === "deepseek") && isPeak(now)) {
       const availableAt = nextOffPeak(now);
       const resumeAt = state.resumeAt && state.resumeAt > availableAt ? nextOffPeak(state.resumeAt) : availableAt;
-      resumeCandidates.push(resumeAt);
-      skipped.push(`${label}: horario peak de Colombia; off-peak desde ${resumeAt.toISOString()}`);
+      if (resumeCounts) resumeCandidates.push(resumeAt);
+      else sameFamilyWaiting ??= target;
+      skipped.push(`${label}: horario peak de Colombia; off-peak desde ${resumeAt.toISOString()}${familyNote}`);
       continue;
     }
     if (state.status === "cooling_down") {
-      skipped.push(`${label}: cooling_down hasta ${state.resumeAt?.toISOString() ?? "?"}`);
-      if (state.resumeAt) resumeCandidates.push(target.offPeakOnly || group === "deepseek" ? nextOffPeak(state.resumeAt) : state.resumeAt);
+      skipped.push(`${label}: cooling_down hasta ${state.resumeAt?.toISOString() ?? "?"}${familyNote}`);
+      if (!resumeCounts) sameFamilyWaiting ??= target;
+      else if (state.resumeAt) resumeCandidates.push(target.offPeakOnly || group === "deepseek" ? nextOffPeak(state.resumeAt) : state.resumeAt);
       continue;
     }
-    if (input.authorFamily && input.authorFamily !== "other" && targetFamily(target) === input.authorFamily) {
+    if (sameFamily) {
       skipped.push(`${label}: misma familia que el autor`);
       sameFamilyBackup ??= target;
       continue;
@@ -351,9 +360,10 @@ export function decide(input: DecideInput): Decision {
   const resumeAt = resumeCandidates.length > 0
     ? new Date(Math.min(...resumeCandidates.map((date) => date.getTime())))
     : null;
-  if (sameFamilyBackup) {
+  const authorOnly = sameFamilyBackup ?? sameFamilyWaiting;
+  if (authorOnly) {
     // Mismo prefijo que el resto de «sin alternativa»: el servicio la reintenta sola.
-    const only = formatTarget(sameFamilyBackup);
+    const only = formatTarget(authorOnly);
     return {
       action: "park",
       resumeAt,

@@ -247,6 +247,32 @@ test("revisión evita la familia del autor; si no queda otra espera, salvo que s
   assert.equal(broken.action === "assign" && broken.independence, "broken");
 });
 
+test("revisión: la hora de vuelta de la familia del autor no aparca la tarea si no se permite esa familia", () => {
+  const task = { role: "review" as const, difficulty: "medium" as const, runtimePreference: ["codex:gpt-6.1-sol", "claude-code:opus"] };
+  // Codex (familia del autor) vuelve en 30 min; Claude, en 5 h.
+  const both = states([cooling("codex", "", 30), cooling("claude-code", "", 300)]);
+  const waits = decide({ task, freeModels: [], states: both, now: NOW, authorFamily: "gpt" });
+  assert.equal(waits.action, "park");
+  assert.equal(
+    waits.action === "park" && waits.resumeAt?.toISOString(),
+    new Date(NOW.getTime() + 300 * 60_000).toISOString(),
+    "espera a Claude; a los 30 min Codex se saltaría otra vez por familia",
+  );
+  // Si el contrato acepta la misma familia, la hora de Codex sí vale.
+  const allowed = decide({ task, freeModels: [], states: both, now: NOW, authorFamily: "gpt", allowSameFamily: true });
+  assert.equal(allowed.action === "park" && allowed.resumeAt?.toISOString(), new Date(NOW.getTime() + 30 * 60_000).toISOString());
+  // Solo la familia del autor, en enfriamiento: sin hora falsa y con el motivo de la familia.
+  const onlyAuthor = decide({
+    task: { ...task, runtimePreference: ["codex:gpt-6.1-sol"] },
+    freeModels: [],
+    states: states([cooling("codex", "", 30)]),
+    now: NOW,
+    authorFamily: "gpt",
+  });
+  assert.equal(onlyAuthor.action === "park" && onlyAuthor.resumeAt, null);
+  assert.match(onlyAuthor.action === "park" ? onlyAuthor.reason : "", /de la familia del autor.*allowSameFamilyAudit/);
+});
+
 test("familias y grupos de cuota", () => {
   assert.equal(targetFamily({ runtime: "claude-code", model: null }), "claude");
   assert.equal(targetFamily({ runtime: "codex", model: "gpt-6-luna" }), "gpt");
@@ -504,6 +530,11 @@ test("revisión filtra la familia DeepSeek y solo marca broken si se permite la 
   assert.equal(broken.action === "assign" && broken.independence, "broken");
   const peak = decide({ task: { ...task, runtimePreference: DEEPSEEK_ONLY }, freeModels: [], states: states([]), now: PEAK, authorFamily: "deepseek" });
   assert.equal(peak.action, "park");
+  // El off-peak de DeepSeek no sirve a una revisión de DeepSeek: sin hora falsa.
+  assert.equal(peak.action === "park" && peak.resumeAt, null);
+  assert.match(peak.action === "park" ? peak.reason : "", /de la familia del autor.*allowSameFamilyAudit/);
+  const peakAllowed = decide({ task: { ...task, runtimePreference: DEEPSEEK_ONLY }, freeModels: [], states: states([]), now: PEAK, authorFamily: "deepseek", allowSameFamily: true });
+  assert.ok(peakAllowed.action === "park" && peakAllowed.resumeAt, "con la misma familia permitida, espera al off-peak");
 });
 
 test("modelo DeepSeek configurable conserva grupo, familia y restricción off-peak", () => {

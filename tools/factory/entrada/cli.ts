@@ -63,17 +63,24 @@ import { armarActa, ultimoTranscript } from "./acta.js";
 import { cargarProyecto, detectarRelevo, guardarProyecto, listarProyectos, nuevoProyecto, relevoVigente, rutaRelevo, type Proyecto } from "./registro.js";
 import {
   agentSkillsHome,
+  aplicarModo,
   aplicarSkills,
   aprobar,
   claveDe,
   detectarSkills,
+  type EstadoSkills,
   fusionarPropuestas,
   leerCatalogo,
   leerEstadoSkills,
+  leerModos,
+  type ModoTrabajo,
+  modoDe,
   parsePropuestas,
   planAplicar,
   promptPropuesta,
   rechazar,
+  sugerirModo,
+  yaCargados,
 } from "./skills.js";
 import { deDueno, duenoFile, guardarDueno, nombreDueno } from "./dueno.js";
 import {
@@ -109,6 +116,9 @@ export const HELP_ENTRADA = `Entrada (sin base de datos):
                                       nombre en el título; --cola añade las ejecuciones de la cola)
   skills <proyecto> [detectar | proponer [--agente <a>] | aprobar <a,b> | rechazar <a,b> | aplicar]
                                       propuestas → el dueño aprueba/rechaza → aplicar (agent-skills --project)
+  skills <proyecto> modo [<modo>|ninguno]
+                                      modo de trabajo (grupo de paquetes de agent-skills): sin nombre,
+                                      el actual y el sugerido por el stack; con nombre, lo aplica
   prompt-gemini <proyecto> --tarea <texto> [--agente codex|claude|opencode] [--forzar]
                                       otro agente redacta un prompt para Gemini (fuera del repo)
   cerrar [<proyecto>] --agente <a> [--chat <id>] [--modelo <m>] [--dry-run]
@@ -239,7 +249,8 @@ export async function estado(proyecto: Proyecto, env: NodeJS.ProcessEnv, cuota: 
     if (paso) out.push("", paso.split("\n").map((l) => `  ${l}`).join("\n"));
   }
   const pend = proyecto.skills.propuestas.length;
-  out.push("", `Skills aprobadas: ${proyecto.skills.aprobadas.join(", ") || "ninguna"}${pend ? `  ·  ${pend} propuesta(s) por decidir (factory skills ${proyecto.slug})` : ""}`);
+  out.push("", lineaModo(proyecto, leerEstadoSkills(env), leerModos(env)));
+  out.push(`Skills aprobadas: ${proyecto.skills.aprobadas.join(", ") || "ninguna"}${pend ? `  ·  ${pend} propuesta(s) por decidir (factory skills ${proyecto.slug})` : ""}`);
   out.push(lineaCuota(cuota));
   out.push("", "Últimos chats:", formatChats(await chatsDelProyecto(proyecto, env), 6));
   return out.join("\n");
@@ -448,7 +459,7 @@ export async function entrar(proyecto: Proyecto, opts: EntrarOpts, env: NodeJS.P
     }
   }
   const relevo = relevoVigente(proyecto);
-  const globales = leerEstadoSkills(env).global;
+  const globales = yaCargados(proyecto.ruta, leerEstadoSkills(env), leerModos(env));
   const agyProj = agente === "antigravity" ? (proyecto.antigravityProyecto ?? proyectoAntigravity(proyecto.ruta, env)) : null;
   const brain = { perfil: perfil(env), memoria: memoriaAgente(agente, env), conjunta: memoriaConjunta(env) };
   const base = contextoInicial(proyecto, relevo, globales, brain, env);
@@ -648,13 +659,31 @@ async function cmdMemoria(a: Args, env: NodeJS.ProcessEnv): Promise<number> {
 async function cmdSkills(proyecto: Proyecto, a: Args, env: NodeJS.ProcessEnv): Promise<number> {
   const sub = a.pos[2] ?? "ver";
   const catalogo = leerCatalogo(env);
-  if (catalogo.length === 0) throw new Error("No se encontró el catálogo de agent-skills (packs.conf).");
+  const modos = leerModos(env);
+  if (catalogo.length === 0 && sub !== "modo") throw new Error("No se encontró el catálogo de agent-skills (packs.conf).");
+  const cargados = () => yaCargados(proyecto.ruta, leerEstadoSkills(env), modos);
   let p = proyecto;
   switch (sub) {
     case "ver":
       break;
+    case "modo": {
+      const nombre = a.pos[3];
+      if (!nombre) {
+        console.log(lineaModo(p, leerEstadoSkills(env), modos));
+        console.log(`Modos: ${modos.map((m) => `${m.nombre} (${m.packs.join(", ") || "sin paquetes"})`).join(" · ") || "ninguno en packs.conf"}`);
+        return 0;
+      }
+      if (nombre !== "ninguno" && !modos.some((m) => m.nombre === nombre)) {
+        throw new Error(`No hay modo «${nombre}». Modos: ${modos.map((m) => m.nombre).join(", ") || "ninguno"} (o «ninguno»).`);
+      }
+      console.log(await aplicarModo(p.ruta, nombre, env));
+      // Lo que el modo ya carga deja de estar «por decidir».
+      const limpias = fusionarPropuestas(p.skills, [], cargados());
+      if (limpias.propuestas.length !== p.skills.propuestas.length) guardarProyecto({ ...p, skills: limpias }, env);
+      return 0;
+    }
     case "detectar":
-      p = { ...p, skills: fusionarPropuestas(p.skills, detectarSkills(p.ruta, catalogo), leerEstadoSkills(env).global) };
+      p = { ...p, skills: fusionarPropuestas(p.skills, detectarSkills(p.ruta, catalogo), cargados()) };
       guardarProyecto(p, env);
       break;
     case "proponer": {
@@ -663,9 +692,9 @@ async function cmdSkills(proyecto: Proyecto, a: Args, env: NodeJS.ProcessEnv): P
       const veto = vetoHeadless(p, agente, env, new Date(), a.flags.has("forzar"));
       if (veto) throw new Error(veto);
       console.error(`${AGENTES[agente].nombre} revisa el proyecto (solo lectura)…`);
-      const texto = await ejecutarHeadless(agente, promptPropuesta(p, catalogo, leerEstadoSkills(env).global, env), p.ruta, env);
+      const texto = await ejecutarHeadless(agente, promptPropuesta(p, catalogo, cargados(), env), p.ruta, env);
       const nuevas = [...detectarSkills(p.ruta, catalogo), ...parsePropuestas(texto, catalogo)];
-      p = { ...p, skills: fusionarPropuestas(p.skills, nuevas, leerEstadoSkills(env).global) };
+      p = { ...p, skills: fusionarPropuestas(p.skills, nuevas, cargados()) };
       guardarProyecto(p, env);
       break;
     }
@@ -678,18 +707,32 @@ async function cmdSkills(proyecto: Proyecto, a: Args, env: NodeJS.ProcessEnv): P
       break;
     }
     case "aplicar": {
-      const plan = planAplicar(p, leerEstadoSkills(env), catalogo);
+      const plan = planAplicar(p, leerEstadoSkills(env), catalogo, modos);
       const log = await aplicarSkills(p, plan, env);
       console.log(log.length ? log.join("\n") : "Nada que cambiar: el proyecto ya tiene lo aprobado.");
       if (plan.yaGlobales.length) console.log(`Ya activas para todos: ${plan.yaGlobales.join(", ")}.`);
+      if (plan.yaEnModo.length) console.log(`Ya las trae el modo del proyecto: ${plan.yaEnModo.join(", ")}.`);
       if (plan.reposPendientes.length) console.log(`Repos aprobados sin integrar (añadirlos a packs.conf a mano): ${plan.reposPendientes.join(", ")}.`);
       return 0;
     }
     default:
       throw new Error(`Subcomando de skills desconocido: ${sub}.`);
   }
-  console.log(formatSkills(p, catalogo.map((c) => c.nombre), leerEstadoSkills(env).global));
+  const estadoSkills = leerEstadoSkills(env);
+  console.log(formatSkills(p, catalogo.map((c) => c.nombre), estadoSkills.global));
+  console.log(`  ${lineaModo(p, estadoSkills, modos)}`);
   return 0;
+}
+
+/** «Modo: proyectos (calidad, arquitectura)» o, sin modo, el sugerido por el stack y cómo aplicarlo. */
+export function lineaModo(p: Proyecto, estado: EstadoSkills, modos: ModoTrabajo[]): string {
+  if (modos.length === 0) return `Modo: ${estado.modos[p.ruta] ? `«${estado.modos[p.ruta]}», pero` : "—"} (agent-skills sin @modo en packs.conf)`;
+  const actual = modoDe(p.ruta, estado, modos);
+  if (actual) return `Modo: ${actual.nombre} (${actual.packs.join(", ") || "sin paquetes"})`;
+  const huerfano = estado.modos[p.ruta];
+  const sugerido = sugerirModo(p.ruta, modos);
+  const pista = sugerido ? `sugerido: ${sugerido.modo}, ${sugerido.motivo} → factory skills ${p.slug} modo ${sugerido.modo}` : `factory skills ${p.slug} modo <${modos.map((m) => m.nombre).join("|")}>`;
+  return `Modo: —${huerfano ? ` («${huerfano}» ya no existe en packs.conf)` : ""} (${pista})`;
 }
 
 export function formatSkills(p: Proyecto, catalogo: string[], globales: string[]): string {
@@ -830,15 +873,27 @@ async function menu(env: NodeJS.ProcessEnv, contracts: string | null): Promise<n
       }
       if (accion === "skills") {
         const catalogo = leerCatalogo(env);
+        const modos = leerModos(env);
+        if (!modoDe(proyecto.ruta, leerEstadoSkills(env), modos)) {
+          const sugerido = sugerirModo(proyecto.ruta, modos);
+          if (sugerido && /^s/i.test(await pedir(`Sin modo de trabajo. ¿Aplicar «${sugerido.modo}» (${sugerido.motivo})? (s/N): `))) {
+            try {
+              console.log(await aplicarModo(proyecto.ruta, sugerido.modo, env));
+            } catch (error) {
+              console.log(`No se pudo: ${error instanceof Error ? error.message : String(error)}`);
+            }
+          }
+        }
+        const cargados = () => yaCargados(proyecto.ruta, leerEstadoSkills(env), modos);
         const nuevas = detectarSkills(proyecto.ruta, catalogo);
-        proyecto = { ...proyecto, skills: fusionarPropuestas(proyecto.skills, nuevas, leerEstadoSkills(env).global) };
+        proyecto = { ...proyecto, skills: fusionarPropuestas(proyecto.skills, nuevas, cargados()) };
         if (/^s/i.test(await pedir("¿Pedir además propuesta a un agente (lee el repo)? (s/N): "))) {
           const ag = ordenAgentes(env).find((x) => agenteInstalado(x, env) && !vetoHeadless(proyecto, x, env));
           if (ag) {
             console.log(`${AGENTES[ag].nombre} revisa el proyecto…`);
             try {
-              const texto = await ejecutarHeadless(ag, promptPropuesta(proyecto, catalogo, leerEstadoSkills(env).global, env), proyecto.ruta, env);
-              proyecto = { ...proyecto, skills: fusionarPropuestas(proyecto.skills, parsePropuestas(texto, catalogo), leerEstadoSkills(env).global) };
+              const texto = await ejecutarHeadless(ag, promptPropuesta(proyecto, catalogo, cargados(), env), proyecto.ruta, env);
+              proyecto = { ...proyecto, skills: fusionarPropuestas(proyecto.skills, parsePropuestas(texto, catalogo), cargados()) };
             } catch (error) {
               console.log(`No se pudo: ${error instanceof Error ? error.message : String(error)}`);
             }
@@ -850,7 +905,7 @@ async function menu(env: NodeJS.ProcessEnv, contracts: string | null): Promise<n
           else if (/^r/i.test(r)) proyecto = { ...proyecto, skills: rechazar(proyecto.skills, [claveDe(s)]) };
         }
         guardarProyecto(proyecto, env);
-        const plan = planAplicar(proyecto, leerEstadoSkills(env), catalogo);
+        const plan = planAplicar(proyecto, leerEstadoSkills(env), catalogo, modos);
         if ((plan.encender.length || plan.apagar.length) && /^s/i.test(await pedir(`Aplicar (encender: ${plan.encender.join(", ") || "—"}; apagar: ${plan.apagar.join(", ") || "—"})? (s/N): `))) {
           console.log((await aplicarSkills(proyecto, plan, env)).join("\n"));
         }
@@ -884,7 +939,10 @@ export async function diagnosticoEntrada(env: NodeJS.ProcessEnv = process.env): 
   const rotos = proyectos.filter((p) => !existsSync(p.ruta)).map((p) => p.slug);
   out.push(`proyectos     ${proyectos.length} registrados${rotos.length ? ` · ruta ya no existe: ${rotos.join(", ")}` : ""}`);
   const catalogo = leerCatalogo(env);
-  out.push(`agent-skills  ${catalogo.length ? `catálogo: ${catalogo.map((c) => c.nombre).join(", ")} · globales: ${leerEstadoSkills(env).global.join(", ") || "ninguna"}` : "FALLA: sin packs.conf"}`);
+  const estadoSkills = leerEstadoSkills(env);
+  const modos = leerModos(env);
+  const sinModo = modos.length ? proyectos.filter((p) => !modoDe(p.ruta, estadoSkills, modos)).map((p) => `${p.slug}${estadoSkills.modos[p.ruta] ? ` («${estadoSkills.modos[p.ruta]}» ya no existe)` : ""}`) : [];
+  out.push(`agent-skills  ${catalogo.length ? `catálogo: ${catalogo.map((c) => c.nombre).join(", ")} · globales: ${estadoSkills.global.join(", ") || "ninguna"} · modos: ${modos.map((m) => m.nombre).join(", ") || "ninguno"}${sinModo.length ? ` · sin modo: ${sinModo.join(", ")}` : ""}` : "FALLA: sin packs.conf"}`);
   out.push(`gemini        ${lineaCuota(await leerUsoAntigravity(env))}`);
   const orden = ordenAgentes(env).map((a) => `${a}${agenteInstalado(a, env) ? "" : " (no instalado)"}`);
   const apagados = leerConfigAgentes(env).desactivados;
@@ -1049,7 +1107,7 @@ export async function mainEntrada(argv: string[], contracts: string | null = nul
     if (alias) p = { ...p, alias: [...new Set([...p.alias, ...alias.split(",").map((x) => x.trim()).filter(Boolean)])] };
     p = { ...p, antigravityProyecto: p.antigravityProyecto ?? proyectoAntigravity(p.ruta, env) };
     const catalogo = leerCatalogo(env);
-    if (catalogo.length) p = { ...p, skills: fusionarPropuestas(p.skills, detectarSkills(p.ruta, catalogo), leerEstadoSkills(env).global) };
+    if (catalogo.length) p = { ...p, skills: fusionarPropuestas(p.skills, detectarSkills(p.ruta, catalogo), yaCargados(p.ruta, leerEstadoSkills(env), leerModos(env))) };
     const file = guardarProyecto(p, env);
     console.log(`Registrado ${p.nombre} (${p.slug}) → ${file}`);
     console.log(`Alias (chats desde ~): ${p.alias.join(", ") || "ninguno"}  ·  Relevo: ${p.relevo.join(", ") || "ninguno"}  ·  Skills propuestas: ${p.skills.propuestas.map(claveDe).join(", ") || "ninguna"}`);

@@ -41,13 +41,77 @@ export function leerCatalogo(env: NodeJS.ProcessEnv = process.env): Pack[] {
 export interface EstadoSkills {
   global: string[];
   projects: Record<string, string[]>;
+  /** Modo de cada proyecto (`agent-skills modo <modo> --project`): la fuente de verdad es agent-skills. */
+  modos: Record<string, string>;
 }
 
 export function leerEstadoSkills(env: NodeJS.ProcessEnv = process.env): EstadoSkills {
   const file = join(agentSkillsHome(env), "state.json");
-  if (!existsSync(file)) return { global: [], projects: {} };
+  if (!existsSync(file)) return { global: [], projects: {}, modos: {} };
   const raw = JSON.parse(readFileSync(file, "utf8")) as Partial<EstadoSkills>;
-  return { global: raw.global ?? [], projects: raw.projects ?? {} };
+  return { global: raw.global ?? [], projects: raw.projects ?? {}, modos: raw.modos ?? {} };
+}
+
+/** Modo de trabajo: un grupo de paquetes con nombre (`@modo` en packs.conf). */
+export interface ModoTrabajo {
+  nombre: string;
+  packs: string[];
+  descripcion: string;
+}
+
+/** `@modo <nombre> <paquete,paquete,...|-> [descripción]`; `-` = sin paquetes. */
+export function parseModos(texto: string): ModoTrabajo[] {
+  const modos: ModoTrabajo[] = [];
+  for (const line of texto.split(/\r?\n/)) {
+    const m = line.trim().match(/^@modo\s+(\S+)\s+(\S+)\s*(.*)$/);
+    if (!m) continue;
+    const packs = m[2] === "-" ? [] : m[2]!.split(",").map((p) => p.trim()).filter(Boolean);
+    modos.push({ nombre: m[1]!, packs, descripcion: m[3]!.trim() });
+  }
+  return modos;
+}
+
+export function leerModos(env: NodeJS.ProcessEnv = process.env): ModoTrabajo[] {
+  const file = join(agentSkillsHome(env), "packs.conf");
+  return existsSync(file) ? parseModos(readFileSync(file, "utf8")) : [];
+}
+
+/** Modo aplicado al proyecto, si lo hay y sigue existiendo en packs.conf. */
+export function modoDe(ruta: string, estado: EstadoSkills, modos: ModoTrabajo[]): ModoTrabajo | null {
+  const nombre = estado.modos[ruta];
+  return (nombre && modos.find((m) => m.nombre === nombre)) || null;
+}
+
+/** Paquetes que el proyecto ya carga sin aprobarlos uno a uno: los globales y los de su modo. */
+export function yaCargados(ruta: string, estado: EstadoSkills, modos: ModoTrabajo[]): string[] {
+  return [...new Set([...estado.global, ...(modoDe(ruta, estado, modos)?.packs ?? [])])];
+}
+
+const MANIFIESTOS = /(^|\/)(package\.json|pyproject\.toml|requirements\.txt|Cargo\.toml|go\.mod|CMakeLists\.txt|Makefile|pom\.xml|build\.gradle(\.kts)?|composer\.json|Gemfile|[^/]+\.csproj)$/;
+
+/**
+ * Modo sugerido a partir del stack (determinista, sin IA): motor de juego →
+ * juegos; interfaz web → web; cualquier otro código → proyectos. Solo modos
+ * que existen en packs.conf; `aprendizaje` no se adivina.
+ */
+export function sugerirModo(ruta: string, modos: ModoTrabajo[]): { modo: string; motivo: string } | null {
+  const { deps, archivos } = escanear(ruta);
+  const existe = (nombre: string) => modos.some((m) => m.nombre === nombre);
+  const motor = MOTORES.find((d) => deps.has(d));
+  const motorArchivo = archivos.find((f) => /(^|\/)project\.godot$|\.uproject$|ProjectSettings\/ProjectVersion\.txt$/.test(f));
+  if ((motor || motorArchivo) && existe("juegos")) return { modo: "juegos", motivo: motor ? `usa ${motor}` : `tiene ${motorArchivo}` };
+  const front = FRONTEND.find((d) => deps.has(d));
+  if ((front || archivos.includes("index.html")) && existe("web")) return { modo: "web", motivo: front ? `interfaz web con ${front}` : "tiene index.html" };
+  const manifiesto = archivos.find((f) => MANIFIESTOS.test(f));
+  if (manifiesto && existe("proyectos")) return { modo: "proyectos", motivo: `código (${manifiesto})` };
+  return null;
+}
+
+/** `agent-skills modo <modo|ninguno> --project <ruta>`; devuelve su salida. */
+export async function aplicarModo(ruta: string, modo: string, env: NodeJS.ProcessEnv = process.env): Promise<string> {
+  const result = await runArgv(["agent-skills", "modo", modo, "--project", ruta], ruta, 120_000, { env, stdin: "ignore" });
+  if (result.exitCode !== 0) throw new Error(`agent-skills modo ${modo} falló: ${tail(result.stderr || result.error || result.stdout, 400)}`);
+  return result.stdout.trim();
 }
 
 const IGNORAR = new Set(["node_modules", ".git", "dist", "build", ".venv", "venv", "target", "vendor", ".next", ".factory", "worktrees", "coverage", ".cache"]);
@@ -117,12 +181,13 @@ export function detectarSkills(ruta: string, catalogo: Pack[]): PropuestaSkill[]
 
 /**
  * Añade propuestas nuevas sin repetir decisiones ya tomadas ni duplicar.
- * `globales`: paquetes ya activos para todos los proyectos, que no hace falta proponer.
+ * `globales`: paquetes que el proyecto ya carga (globales y los de su modo), que no
+ * hace falta proponer; las propuestas guardadas de esos paquetes también se quitan.
  */
 export function fusionarPropuestas(decision: DecisionSkills, nuevas: PropuestaSkill[], globales: readonly string[] = []): DecisionSkills {
   const clave = claveDe;
   const decididas = new Set([...decision.aprobadas, ...decision.rechazadas, ...globales]);
-  const propuestas = [...decision.propuestas];
+  const propuestas = decision.propuestas.filter((p) => !globales.includes(clave(p)));
   for (const p of nuevas) {
     if (decididas.has(clave(p))) continue;
     const i = propuestas.findIndex((q) => clave(q) === clave(p));
@@ -192,17 +257,21 @@ export interface PlanAplicar {
   encender: string[];
   apagar: string[];
   yaGlobales: string[];
+  /** Aprobados que ya trae el modo del proyecto: no se encienden aparte. */
+  yaEnModo: string[];
   reposPendientes: string[];
 }
 
 /** Qué hay que encender y apagar en el proyecto para que coincida con lo aprobado. */
-export function planAplicar(proyecto: Proyecto, estado: EstadoSkills, catalogo: Pack[]): PlanAplicar {
+export function planAplicar(proyecto: Proyecto, estado: EstadoSkills, catalogo: Pack[], modos: ModoTrabajo[] = []): PlanAplicar {
   const activos = estado.projects[proyecto.ruta] ?? [];
   const aprobados = proyecto.skills.aprobadas.filter((k) => !k.startsWith("nuevo:"));
+  const delModo = modoDe(proyecto.ruta, estado, modos)?.packs ?? [];
   return {
-    encender: aprobados.filter((p) => catalogo.some((c) => c.nombre === p) && !estado.global.includes(p) && !activos.includes(p)),
+    encender: aprobados.filter((p) => catalogo.some((c) => c.nombre === p) && !estado.global.includes(p) && !delModo.includes(p) && !activos.includes(p)),
     apagar: activos.filter((p) => !aprobados.includes(p)),
     yaGlobales: aprobados.filter((p) => estado.global.includes(p)),
+    yaEnModo: aprobados.filter((p) => delModo.includes(p) && !estado.global.includes(p)),
     reposPendientes: proyecto.skills.aprobadas.filter((k) => k.startsWith("nuevo:")).map((k) => k.slice(6)),
   };
 }

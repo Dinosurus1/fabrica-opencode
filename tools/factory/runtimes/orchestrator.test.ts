@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { FakeAdapter } from "./adapters.js";
 import { handoffPath } from "./handoff.js";
-import { maxReviewRounds, Orchestrator, statusSnapshot, type ProjectConfig } from "./orchestrator.js";
+import { copyProjectSkills, maxReviewRounds, Orchestrator, statusSnapshot, type ProjectConfig } from "./orchestrator.js";
 import { readDeepseekBudget } from "./quota.js";
 import { createMemoryRtStore } from "./store.js";
 
@@ -140,6 +140,65 @@ test("claim crea worktree en la rama de la tarea con HANDOFF; checkpoint rechaza
     assert.equal(cp.committed, true);
     const branch = execFileSync("git", ["-C", claimed.worktree, "rev-parse", "--abbrev-ref", "HEAD"]).toString().trim();
     assert.equal(branch, task.branch);
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("claim copia al worktree las skills del proyecto de agent-skills (ignoradas por git), nunca las ajenas", async () => {
+  const ctx = setup();
+  try {
+    const repo = ctx.repo;
+    // Como agent-skills: carpeta real con su marca y su línea en info/exclude, y enlaces a un repo de skills.
+    const fuente = join(repo, "..", "repo-skills");
+    mkdirSync(fuente, { recursive: true });
+    writeFileSync(join(fuente, "guia.md"), "referencia\n");
+    for (const base of [".claude/skills", ".agents/skills"]) {
+      const dir = join(repo, base, "deslop");
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "SKILL.md"), "---\nname: deslop\n---\n");
+      writeFileSync(join(dir, ".agent-skills"), "pack=calidad\n");
+      symlinkSync(join(fuente, "guia.md"), join(dir, "guia.md"));
+      symlinkSync(join(fuente, "no-existe.md"), join(dir, "roto.md"));
+    }
+    appendFileSync(join(repo, ".git/info/exclude"), "/.claude/skills/deslop/\n/.agents/skills/deslop/\n/.claude/skills/sin-exclusion/\n");
+    // Sin marca de agent-skills (la creó el dueño a mano): no se copia aunque esté ignorada.
+    mkdirSync(join(repo, ".claude/skills/sin-exclusion"), { recursive: true });
+    writeFileSync(join(repo, ".claude/skills/sin-exclusion/SKILL.md"), "x\n");
+    // Con marca pero sin exclusión: copiarla la dejaría «fuera de alcance».
+    mkdirSync(join(repo, ".claude/skills/no-ignorada"), { recursive: true });
+    writeFileSync(join(repo, ".claude/skills/no-ignorada/.agent-skills"), "pack=x\n");
+
+    const { task } = await ctx.orchestrator.enqueue(hard);
+    const { claimed } = await ctx.orchestrator.next("claude-code");
+    assert.ok(claimed);
+    const wt = claimed.worktree;
+    for (const base of [".claude/skills", ".agents/skills"]) {
+      assert.equal(readFileSync(join(wt, base, "deslop/SKILL.md"), "utf8"), "---\nname: deslop\n---\n");
+      const copia = join(wt, base, "deslop/guia.md");
+      assert.ok(!lstatSync(copia).isSymbolicLink(), "copia sin enlaces: el agente no toca el repo de skills");
+      assert.equal(readFileSync(copia, "utf8"), "referencia\n");
+      assert.ok(!existsSync(join(wt, base, "deslop/roto.md")), "los enlaces rotos no se copian");
+    }
+    assert.ok(!existsSync(join(wt, ".claude/skills/sin-exclusion")));
+    assert.ok(!existsSync(join(wt, ".claude/skills/no-ignorada")));
+    // El worktree sigue limpio: las skills copiadas no cuentan como cambios.
+    assert.equal(execFileSync("git", ["-C", wt, "status", "--porcelain", "--untracked-files=all", "--", ".claude", ".agents"], { encoding: "utf8" }), "");
+    const eventos = await ctx.store.listEvents(task.id);
+    assert.ok(eventos.some((e) => e.kind === "project_skills" && (e.detail as { copied: number }).copied === 2));
+    // Repetir sobre un worktree que ya las tiene no hace nada.
+    assert.deepEqual(await copyProjectSkills(repo, wt), { copied: [], failed: [] });
+    // Una skill que no se puede leer entera se retira (sin copia a medias) y las demás siguen.
+    const otro = join(repo, "..", "wt-fallo");
+    execFileSync("git", ["-C", repo, "worktree", "add", "-q", "--detach", otro]);
+    const secreto = join(repo, ".agents/skills/deslop/SKILL.md");
+    chmodSync(secreto, 0o000);
+    try {
+      assert.deepEqual(await copyProjectSkills(repo, otro), { copied: [".claude/skills/deslop"], failed: [".agents/skills/deslop"] });
+      assert.ok(!existsSync(join(otro, ".agents/skills/deslop")));
+    } finally {
+      chmodSync(secreto, 0o644);
+    }
   } finally {
     ctx.cleanup();
   }

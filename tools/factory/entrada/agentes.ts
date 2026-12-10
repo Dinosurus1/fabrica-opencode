@@ -295,6 +295,7 @@ export interface ContextoBrain {
   conjunta: string;
 }
 
+/** `skillsGlobales`: paquetes ya cargados sin aprobarlos aquí (globales y, si el proyecto tiene modo, los del modo). */
 export function contextoInicial(proyecto: Proyecto, relevo: string[], skillsGlobales: string[], brain: ContextoBrain | null = null, env: NodeJS.ProcessEnv = process.env): string {
   const leer = relevo.length > 0 ? relevo.map((r) => `\`${r}\``).join(", ") : "el README y la estructura del repo (no hay archivo de relevo todavía)";
   const destino = relevo.find((r) => /traspaso|handoff|continuacion|next|plan/i.test(r)) ?? "TRASPASO.md";
@@ -302,7 +303,7 @@ export function contextoInicial(proyecto: Proyecto, relevo: string[], skillsGlob
   return [
     `Entras al proyecto «${proyecto.nombre}» (${proyecto.ruta}) desde la fábrica ${deDueno(env)}.`,
     `1. Lee primero ${leer}: es el relevo entre agentes (qué se hizo y el siguiente paso).`,
-    `2. Skills del proyecto: ${aprobadas}; globales: ${skillsGlobales.join(", ") || "ninguna"}. No instales otras: si crees que falta alguna, proponla y ${dueno(env)} decide.`,
+    `2. Skills del proyecto: ${aprobadas}; ya cargadas (globales y del modo): ${skillsGlobales.join(", ") || "ninguna"}. No instales otras: si crees que falta alguna, proponla y ${dueno(env)} decide.`,
     `3. Antes de cerrar, o si te vas a quedar sin cuota, actualiza \`${destino}\` con qué hiciste, qué falta y el siguiente paso exacto.`,
     ...(brain
       ? [

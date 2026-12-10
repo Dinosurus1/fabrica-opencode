@@ -10,9 +10,9 @@
  * merge a la rama de integración con `approve: true`.
  */
 
-import { existsSync } from "node:fs";
+import { type Dirent, existsSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { runArgv, runCommand, tail } from "../exec.js";
@@ -367,6 +367,53 @@ async function git(cwd: string, args: string[], timeoutMs = 60_000): Promise<str
   }
   if (result.captureTruncated) throw new Error(`git ${args.join(" ")}: salida demasiado larga para revisarla entera.`);
   return result.stdout;
+}
+
+/** Carpetas donde agent-skills instala las skills de un proyecto (locales, fuera de git). */
+const PROJECT_SKILL_DIRS = [".claude/skills", ".agents/skills"] as const;
+
+/**
+ * Copia al worktree de una tarea las skills del proyecto (las de su modo y las
+ * encendidas a mano con agent-skills), que no viajan con git: sin ellas la tarea
+ * headless solo ve las globales. Solo copia carpetas marcadas por agent-skills
+ * (`.agent-skills`) que git ya ignora (su bloque de `info/exclude` es común a todos
+ * los worktrees), así no cuentan como cambios fuera de alcance. Es una copia sin
+ * enlaces: el agente no puede tocar las skills del proyecto ni los repos de
+ * agent-skills. Una skill que no se puede copiar (permisos, enlaces cíclicos) se
+ * retira entera y se sigue con las demás. Devuelve las copiadas y las fallidas.
+ */
+export async function copyProjectSkills(projectPath: string, worktree: string): Promise<{ copied: string[]; failed: string[] }> {
+  const copied: string[] = [];
+  const failed: string[] = [];
+  for (const dir of PROJECT_SKILL_DIRS) {
+    let entries: Dirent[];
+    try {
+      entries = await readdir(join(projectPath, dir), { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const rel = `${dir}/${entry.name}`;
+      const src = join(projectPath, rel);
+      const dest = join(worktree, rel);
+      // Versionada en el proyecto (ya está en el worktree) o ajena a agent-skills: no se toca.
+      if (existsSync(dest) || !existsSync(join(src, ".agent-skills"))) continue;
+      if (!(await gitOk(worktree, ["check-ignore", "-q", `${rel}/`]))) continue;
+      await mkdir(dirname(dest), { recursive: true });
+      try {
+        // Fuera los enlaces rotos (con dereference, cp fallaría en ellos) y cualquier
+        // `.git` de un repo enlazado: la copia tiene que ser autocontenida.
+        await cp(src, dest, { recursive: true, dereference: true, filter: (source) => basename(source) !== ".git" && existsSync(source) });
+        copied.push(rel);
+      } catch {
+        // Copia propia a medias dentro del worktree: mejor sin la skill que con una rota.
+        await rm(dest, { recursive: true, force: true });
+        failed.push(rel);
+      }
+    }
+  }
+  return { copied, failed };
 }
 
 async function gitOk(cwd: string, args: string[]): Promise<boolean> {
@@ -931,6 +978,7 @@ export class Orchestrator {
       await git(this.projectPath, ["worktree", "add", "--no-checkout", "--detach", worktree, parent.branch]);
       await this.hideNoTocar(worktree);
       await this.runSetup(worktree);
+      await this.addProjectSkills(task, worktree);
       return;
     }
     const exists = await gitOk(this.projectPath, ["rev-parse", "--verify", `refs/heads/${task.branch}`]);
@@ -939,6 +987,7 @@ export class Orchestrator {
     else await git(this.projectPath, ["worktree", "add", "--no-checkout", "-b", task.branch, worktree, task.baseRef]);
     await this.hideNoTocar(worktree);
     await this.runSetup(worktree);
+    await this.addProjectSkills(task, worktree);
     const handoff = join(worktree, handoffPath(task));
     if (!existsSync(handoff)) {
       await mkdir(dirname(handoff), { recursive: true });
@@ -973,6 +1022,18 @@ export class Orchestrator {
     await this.removeWorktreeIfPresent(path);
     await runArgv(["git", "worktree", "prune"], this.projectPath, 60_000, { stdin: "ignore" });
     await this.store.addEvent({ taskId: task.id, runtime: null, kind: "stale_worktree_rescued", detail: { worktree: path, ...rescued } });
+  }
+
+  /** Skills del proyecto en el worktree; si falla, la tarea sigue con las globales. */
+  private async addProjectSkills(task: RtTask, worktree: string): Promise<void> {
+    try {
+      const { copied, failed } = await copyProjectSkills(this.projectPath, worktree);
+      if (copied.length > 0 || failed.length > 0) {
+        await this.store.addEvent({ taskId: task.id, runtime: null, kind: failed.length ? "project_skills_error" : "project_skills", detail: { copied: copied.length, failed } });
+      }
+    } catch (error) {
+      await this.store.addEvent({ taskId: task.id, runtime: null, kind: "project_skills_error", detail: { error: tail(error instanceof Error ? error.message : String(error), 400) } });
+    }
   }
 
   /** Ejecuta los setupCommands del contrato en un worktree recién creado. */

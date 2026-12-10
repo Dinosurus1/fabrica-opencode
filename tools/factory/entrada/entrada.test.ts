@@ -15,11 +15,11 @@ import {
   vetoHeadless,
 } from "./agentes.js";
 import { carpetaClaude, chatsClaude, chatsCodex, clasificar, coincideTitulo, metaCodex, tituloClaude, ultimoChat, type Alcance, type Chat } from "./chats.js";
-import { fecha, parseEntrada, siguientePaso } from "./cli.js";
+import { fecha, lineaModo, parseEntrada, siguientePaso } from "./cli.js";
 import { deDueno, dueno, duenoFile, guardarDueno, nombreDueno } from "./dueno.js";
 import { extraerPrompt, guardarPrompt } from "./gemini.js";
 import { aliasPorDefecto, cargarProyecto, detectarRelevo, guardarProyecto, listarProyectos, nuevoProyecto, type Proyecto } from "./registro.js";
-import { aprobar, detectarSkills, fusionarPropuestas, parseCatalogo, parsePropuestas, planAplicar, rechazar } from "./skills.js";
+import { aprobar, detectarSkills, fusionarPropuestas, modoDe, parseCatalogo, parseModos, parsePropuestas, planAplicar, rechazar, sugerirModo, yaCargados } from "./skills.js";
 
 const raiz = mkdtempSync(join(tmpdir(), "factory-entrada-test-"));
 after(() => rmSync(raiz, { recursive: true, force: true }));
@@ -213,8 +213,66 @@ test("skills: valida la respuesta del agente", () => {
 
 test("skills: plan para aplicar respeta globales y apaga lo que ya no está aprobado", () => {
   const p = proyectoDe(carpeta(), { skills: { aprobadas: ["gamedev", "design", "nuevo:a/b"], rechazadas: [], propuestas: [] } });
-  const plan = planAplicar(p, { global: ["design"], projects: { [p.ruta]: ["remotion"] } }, CATALOGO);
-  assert.deepEqual(plan, { encender: ["gamedev"], apagar: ["remotion"], yaGlobales: ["design"], reposPendientes: ["a/b"] });
+  const plan = planAplicar(p, { global: ["design"], projects: { [p.ruta]: ["remotion"] }, modos: {} }, CATALOGO);
+  assert.deepEqual(plan, { encender: ["gamedev"], apagar: ["remotion"], yaGlobales: ["design"], yaEnModo: [], reposPendientes: ["a/b"] });
+});
+
+const MODOS = parseModos(
+  [
+    "@pack gamedev Juegos",
+    "@modo juegos      gamedev,blender  Juegos en three.js.",
+    "@modo web         react  Páginas web.",
+    "@modo proyectos   remotion",
+    "  @modo aprendizaje -  Estudiar desde cero.",
+    "@modo roto",
+  ].join("\n"),
+);
+
+test("modos: lee @modo de packs.conf (con «-» = sin paquetes) e ignora líneas incompletas", () => {
+  assert.deepEqual(MODOS.map((m) => [m.nombre, m.packs]), [["juegos", ["gamedev", "blender"]], ["web", ["react"]], ["proyectos", ["remotion"]], ["aprendizaje", []]]);
+  assert.equal(MODOS[0]!.descripcion, "Juegos en three.js.");
+});
+
+test("modos: lo que trae el modo cuenta como cargado y no se enciende aparte", () => {
+  const p = proyectoDe(carpeta(), { skills: { aprobadas: ["gamedev", "react", "design"], rechazadas: [], propuestas: [] } });
+  const estado = { global: ["design"], projects: { [p.ruta]: [] }, modos: { [p.ruta]: "juegos" } };
+  assert.equal(modoDe(p.ruta, estado, MODOS)?.nombre, "juegos");
+  assert.deepEqual(yaCargados(p.ruta, estado, MODOS), ["design", "gamedev", "blender"]);
+  const plan = planAplicar(p, estado, CATALOGO, MODOS);
+  assert.deepEqual(plan.encender, ["react"]);
+  assert.deepEqual(plan.yaEnModo, ["gamedev"]);
+  assert.deepEqual(plan.yaGlobales, ["design"]);
+  // Las propuestas no repiten lo que ya trae el modo.
+  const d = fusionarPropuestas({ aprobadas: [], rechazadas: [], propuestas: [] }, [{ pack: "blender", motivo: "x", origen: "deteccion" }], yaCargados(p.ruta, estado, MODOS));
+  assert.equal(d.propuestas.length, 0);
+  // Las ya guardadas de paquetes que el modo acaba de cargar dejan de estar por decidir.
+  const guardadas = { aprobadas: [], rechazadas: [], propuestas: [{ pack: "blender", motivo: "x", origen: "deteccion" as const }, { pack: "remotion", motivo: "y", origen: "deteccion" as const }] };
+  assert.deepEqual(fusionarPropuestas(guardadas, [], yaCargados(p.ruta, estado, MODOS)).propuestas.map((x) => x.pack), ["remotion"]);
+  // Un modo que ya no existe en packs.conf no aporta paquetes.
+  const huerfano = { ...estado, modos: { [p.ruta]: "borrado" } };
+  assert.equal(modoDe(p.ruta, huerfano, MODOS), null);
+  assert.match(lineaModo(p, huerfano, MODOS), /«borrado» ya no existe/);
+});
+
+test("modos: sugerencia por stack y línea de estado", () => {
+  const juego = carpeta();
+  writeFileSync(join(juego, "package.json"), JSON.stringify({ dependencies: { three: "1", react: "19" } }));
+  assert.deepEqual(sugerirModo(juego, MODOS), { modo: "juegos", motivo: "usa three" });
+  const web = carpeta();
+  writeFileSync(join(web, "package.json"), JSON.stringify({ dependencies: { next: "16" } }));
+  assert.equal(sugerirModo(web, MODOS)?.modo, "web");
+  const cli = carpeta();
+  mkdirSync(join(cli, "app"));
+  writeFileSync(join(cli, "app/pyproject.toml"), "[project]\n");
+  assert.deepEqual(sugerirModo(cli, MODOS), { modo: "proyectos", motivo: "código (app/pyproject.toml)" });
+  assert.equal(sugerirModo(carpeta(), MODOS), null, "sin código no se adivina (aprendizaje es a mano)");
+  assert.equal(sugerirModo(juego, MODOS.filter((m) => m.nombre !== "juegos"))?.modo, "web", "solo modos que existen");
+  const p = proyectoDe(web);
+  const sin = { global: [], projects: {}, modos: {} };
+  assert.equal(lineaModo(p, sin, MODOS), `Modo: — (sugerido: web, interfaz web con next → factory skills ${p.slug} modo web)`);
+  assert.equal(lineaModo(p, { ...sin, modos: { [web]: "aprendizaje" } }, MODOS), "Modo: aprendizaje (sin paquetes)");
+  assert.match(lineaModo(p, sin, []), /^Modo: — \(agent-skills sin @modo/);
+  assert.match(lineaModo(p, { ...sin, modos: { [web]: "juegos" } }, []), /^Modo: «juegos», pero \(agent-skills sin @modo/);
 });
 
 // --- chats ------------------------------------------------------------------
