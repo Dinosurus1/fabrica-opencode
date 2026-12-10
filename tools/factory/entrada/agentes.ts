@@ -209,15 +209,19 @@ export interface CuotaAntigravity {
   renueva: string;
 }
 
-/** Interpreta `agy usage` (columnas separadas por tabulador). */
+/**
+ * Interpreta `agy usage` (columnas separadas por tabulador). Una ventana
+ * `disabled` no aplica y se omite; un valor que no es porcentaje (p. ej. `N/A`)
+ * queda como `NaN`: cupo desconocido, que no cuenta ni como agotado ni como
+ * disponible.
+ */
 export function parseUsoAntigravity(texto: string): CuotaAntigravity[] {
   const out: CuotaAntigravity[] = [];
   for (const line of texto.split(/\r?\n/)) {
     const cols = line.split("\t").map((c) => c.trim());
-    const pct = cols[2]?.match(/^(\d+(?:\.\d+)?)%$/);
-    if (cols.length >= 4 && pct) {
-      out.push({ grupo: cols[0]!, ventana: cols[1]!, restante: Number(pct[1]), renueva: cols[3]! });
-    }
+    if (cols.length < 4 || !cols[0] || !cols[1] || /^disabled$/i.test(cols[2]!)) continue;
+    const pct = cols[2]!.match(/^(\d+(?:\.\d+)?)%$/);
+    out.push({ grupo: cols[0], ventana: cols[1], restante: pct ? Number(pct[1]) : Number.NaN, renueva: cols[3]! });
   }
   return out;
 }
@@ -225,6 +229,20 @@ export function parseUsoAntigravity(texto: string): CuotaAntigravity[] {
 /** Gemini sin cupo en alguna ventana (semanal o de 5 h): toca el plan B del prompt. */
 export function geminiAgotado(cuota: CuotaAntigravity[], umbral = 1): CuotaAntigravity | null {
   return cuota.find((c) => /gemini/i.test(c.grupo) && c.restante < umbral) ?? null;
+}
+
+/** Gemini con cupo confirmado en todas sus ventanas (una ventana ilegible no confirma). */
+export function geminiConCupo(cuota: CuotaAntigravity[], umbral = 1): boolean {
+  const gemini = cuota.filter((c) => /gemini/i.test(c.grupo));
+  return gemini.length > 0 && gemini.every((c) => c.restante >= umbral);
+}
+
+/**
+ * Respaldo de Antigravity agotado: alguna ventana legible del grupo Claude/GPT
+ * por debajo del umbral. Una ventana ilegible no cierra una sesión en marcha.
+ */
+export function respaldoAntigravityAgotado(cuota: CuotaAntigravity[], umbral = 1): boolean {
+  return cuota.some((c) => /claude|gpt/i.test(c.grupo) && Number.isFinite(c.restante) && c.restante < umbral);
 }
 
 /** Grupo «Claude and GPT models» de Antigravity con cupo en todas sus ventanas. */
@@ -250,14 +268,12 @@ export function elegirAgente(
       const papel = leerConfigAgentes(env).orquestador === agente ? "orquestador" : "siguiente en el orden";
       return { agente, modelo: null, motivo: `${AGENTES[agente].nombre} (${papel})` };
     }
-    const agotado = geminiAgotado(cuota);
-    if (!agotado) return { agente, modelo: null, motivo: "Gemini en Antigravity (principal)" };
+    // Gemini solo con cupo confirmado: sin datos o con una ventana ilegible no se adivina.
+    if (geminiConCupo(cuota)) return { agente, modelo: null, motivo: "Gemini en Antigravity (principal)" };
     if (respaldoAntigravityDisponible(cuota)) {
-      return {
-        agente,
-        modelo: modeloRespaldoAntigravity(env),
-        motivo: `Gemini sin cupo (${agotado.ventana}, renueva ${agotado.renueva}); Antigravity con ${modeloRespaldoAntigravity(env)}`,
-      };
+      const agotado = geminiAgotado(cuota);
+      const porque = agotado ? `Gemini sin cupo (${agotado.ventana}, renueva ${agotado.renueva})` : "Gemini sin cupo confirmado";
+      return { agente, modelo: modeloRespaldoAntigravity(env), motivo: `${porque}; Antigravity con ${modeloRespaldoAntigravity(env)}` };
     }
   }
   return null;

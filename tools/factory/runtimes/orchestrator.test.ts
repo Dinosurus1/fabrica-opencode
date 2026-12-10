@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { FakeAdapter } from "./adapters.js";
 import { handoffPath } from "./handoff.js";
-import { Orchestrator, statusSnapshot, type ProjectConfig } from "./orchestrator.js";
+import { maxReviewRounds, Orchestrator, statusSnapshot, type ProjectConfig } from "./orchestrator.js";
 import { readDeepseekBudget } from "./quota.js";
 import { createMemoryRtStore } from "./store.js";
 
@@ -363,7 +363,7 @@ test("cambios solicitados: notas al HANDOFF de la rama y la tarea vuelve a la co
   }
 });
 
-test("independencia rota se marca y la integración la rechaza sin --accept-same-family", async () => {
+test("una revisión no va a la familia del autor: espera a otra familia y se reanuda con ella", async () => {
   const ctx = setup();
   try {
     const { task } = await ctx.orchestrator.enqueue({ ...hard, runtimePreference: ["codex:gpt-6.1-sol"] });
@@ -377,12 +377,159 @@ test("independencia rota se marca y la integración la rechaza sin --accept-same
     await ctx.orchestrator.setRuntimeDisabled("opencode", "openai", true, "test");
     await ctx.orchestrator.setRuntimeDisabled("opencode", "deepseek", true, "test");
     const done = await ctx.orchestrator.done(task.id);
-    assert.equal(done.review.independence, "broken");
-    assert.equal(done.review.assignedRuntime, "codex");
-    const review = await ctx.orchestrator.next("codex");
-    const verdict = await ctx.orchestrator.review(review.claimed!.task.id, "approved", "ok");
+    assert.equal(done.review.assignedRuntime, null, "no se autorrevisa con Codex");
+    assert.equal(done.review.status, "parked_until_reset");
+    assert.match(done.review.parkedReason ?? "", /familia del autor/);
+    assert.ok(done.review.resumeAt, "se reanuda cuando Claude vuelve");
+    ctx.advance(done.review.resumeAt!.getTime() - START.getTime() + 60_000);
+    await ctx.orchestrator.resumeDue();
+    const resumed = await ctx.store.getTask(done.review.id);
+    assert.equal(resumed?.assignedRuntime, "claude-code");
+    assert.equal(resumed?.independence, "ok");
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("independencia rota (revisión tomada a mano por la familia del autor): la integración la rechaza sin --accept-same-family", async () => {
+  const ctx = setup();
+  try {
+    const { task } = await ctx.orchestrator.enqueue({ ...hard, runtimePreference: ["codex:gpt-6.1-sol"] });
+    const { done } = await deliver(ctx, task.id, "codex");
+    assert.equal(done.review.assignedRuntime, "claude-code");
+    const review = await ctx.orchestrator.claim(done.review.id, "codex", { force: true });
+    const verdict = await ctx.orchestrator.review(review.task.id, "approved", "ok");
     assert.equal(verdict.independence, "broken");
     await assert.rejects(() => ctx.orchestrator.integrate(task.id, { approve: true }), /independencia/);
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("tope de rondas: tras 3 «cambios solicitados» seguidos la tarea se bloquea; reroute abre otra tanda", async () => {
+  const ctx = setup();
+  try {
+    const { task } = await ctx.orchestrator.enqueue(hard);
+    const round = async (n: number) => {
+      const { done } = await deliver(ctx, task.id, "claude-code", "src/a.txt", `v${n}\n`);
+      const review = await ctx.orchestrator.claim(done.review.id, done.review.assignedRuntime!);
+      return ctx.orchestrator.review(review.task.id, "changes_requested", `ronda ${n}`);
+    };
+    assert.equal((await round(1)).parent.status, "queued");
+    assert.equal((await round(2)).parent.status, "queued");
+    const third = await round(3);
+    assert.equal(third.parent.status, "blocked");
+    assert.equal(third.parent.assignedRuntime, null);
+    assert.match(third.parent.parkedReason ?? "", /^3 rondas seguidas de revisión con cambios solicitados \(tope 3\)/);
+    assert.ok(!(third.parent.parkedReason ?? "").startsWith("Ninguna alternativa"), "no la reintenta el servicio solo");
+    const events = await ctx.store.listEvents(task.id);
+    assert.equal(events.filter((event) => event.kind === "review_rounds_exhausted").length, 1);
+    // Las notas de la tercera ronda siguen en la rama para quien la retome.
+    const decision = await ctx.orchestrator.reroute(task.id, "dueño: otra tanda", { countAttempt: false });
+    assert.equal(decision.action, "assign");
+    assert.equal((await round(4)).parent.status, "queued", "el contador se reinicia tras el bloqueo");
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("tope de rondas: una aprobación corta la racha de cambios solicitados", async () => {
+  const ctx = setup();
+  try {
+    const { task } = await ctx.orchestrator.enqueue(hard);
+    const round = async (n: number) => {
+      const { done } = await deliver(ctx, task.id, "claude-code", "src/a.txt", `v${n}\n`);
+      const review = await ctx.orchestrator.claim(done.review.id, done.review.assignedRuntime!);
+      return ctx.orchestrator.review(review.task.id, "changes_requested", `ronda ${n}`);
+    };
+    await round(1);
+    await round(2);
+    // Una aprobación intermedia (p. ej., luego devuelta por una compuerta roja).
+    await ctx.store.addEvent({ taskId: task.id, runtime: "codex", kind: "review", detail: { verdict: "approved" } });
+    assert.equal((await round(3)).parent.status, "queued");
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("cancelar una tarea cancela su revisión aparcada, y lo cerrado no se reasigna", async () => {
+  const ctx = setup();
+  try {
+    const { task } = await ctx.orchestrator.enqueue({ ...hard, runtimePreference: ["codex:gpt-6.1-sol"] });
+    await ctx.orchestrator.reportLimit({ runtime: "claude-code", message: "usage limit reached" });
+    for (const group of ["opencode-go", "openai", "deepseek"]) await ctx.orchestrator.setRuntimeDisabled("opencode", group, true, "test");
+    const { done } = await deliver(ctx, task.id, "codex");
+    assert.equal(done.review.status, "parked_until_reset");
+    await ctx.orchestrator.cancel(task.id, "dueño");
+    assert.equal((await ctx.store.getTask(done.review.id))?.status, "cancelled");
+    await assert.rejects(() => ctx.orchestrator.reroute(done.review.id, "reintento"), /cancelada/);
+    const decision = await ctx.orchestrator.route(done.review.id);
+    assert.equal(decision.action, "park");
+    assert.equal((await ctx.store.getTask(done.review.id))?.status, "cancelled", "route no reabre lo cerrado");
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("una revisión obsoleta (la tarea ya no espera revisión) se cancela al reenrutarla", async () => {
+  const ctx = setup();
+  try {
+    const { task } = await ctx.orchestrator.enqueue({ ...hard, runtimePreference: ["codex:gpt-6.1-sol"] });
+    const { done } = await deliver(ctx, task.id, "codex");
+    await ctx.store.updateTask(task.id, { status: "queued" });
+    const decision = await ctx.orchestrator.route(done.review.id);
+    assert.match(decision.action === "park" ? decision.reason : "", /obsoleta/);
+    assert.equal((await ctx.store.getTask(done.review.id))?.status, "cancelled");
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("una revisión asignada de antes a la familia del autor se reasigna al reclamarla", async () => {
+  const ctx = setup();
+  try {
+    const { task } = await ctx.orchestrator.enqueue({ ...hard, runtimePreference: ["codex:gpt-6.1-sol"] });
+    const { done } = await deliver(ctx, task.id, "codex");
+    // Simula una asignación hecha por una versión anterior (autorrevisión).
+    await ctx.store.updateTask(done.review.id, { assignedRuntime: "codex", assignedModel: null, independence: "broken" });
+    await assert.rejects(() => ctx.orchestrator.claim(done.review.id, "codex"), /misma familia/);
+    const review = await ctx.store.getTask(done.review.id);
+    assert.equal(review?.assignedRuntime, "claude-code");
+    assert.equal(review?.status, "queued");
+    const { claimed } = await ctx.orchestrator.next("codex");
+    assert.equal(claimed, null, "Codex ya no la toma");
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("route no toca una tarea que otro runtime ya reclamó", async () => {
+  const ctx = setup();
+  try {
+    const { task } = await ctx.orchestrator.enqueue(hard);
+    const claimed = await ctx.orchestrator.claim(task.id, task.assignedRuntime!);
+    const decision = await ctx.orchestrator.route(task.id);
+    assert.equal(decision.action, "park");
+    const after = await ctx.store.getTask(task.id);
+    assert.equal(after?.status, "claimed");
+    assert.equal(after?.assignedRuntime, claimed.claim.runtime);
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("tope de rondas configurable: contrato, luego FACTORY_MAX_REVIEW_ROUNDS, luego 3", async () => {
+  assert.equal(maxReviewRounds({}, {}), 3);
+  assert.equal(maxReviewRounds({}, { FACTORY_MAX_REVIEW_ROUNDS: "5" }), 5);
+  assert.equal(maxReviewRounds({ maxReviewRounds: 2 }, { FACTORY_MAX_REVIEW_ROUNDS: "5" }), 2);
+  assert.equal(maxReviewRounds({ maxReviewRounds: 0 }, { FACTORY_MAX_REVIEW_ROUNDS: "x" }), 3, "valores inválidos se ignoran");
+  const ctx = setup({ maxReviewRounds: 1 });
+  try {
+    const { task } = await ctx.orchestrator.enqueue(hard);
+    const { done } = await deliver(ctx, task.id, "claude-code");
+    const review = await ctx.orchestrator.claim(done.review.id, done.review.assignedRuntime!);
+    const out = await ctx.orchestrator.review(review.task.id, "changes_requested", "no");
+    assert.equal(out.parent.status, "blocked");
   } finally {
     ctx.cleanup();
   }

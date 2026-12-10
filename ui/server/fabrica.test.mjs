@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { createFabricaApi, databaseUrl, entornoCola, envServicio, tareaPublica } from "./fabrica.mjs";
+import { conBinarios, createFabricaApi, databaseUrl, entornoCola, envServicio, tareaPublica } from "./fabrica.mjs";
 
 const dir = mkdtempSync(join(tmpdir(), "fabrica-api-"));
 const relevos = join(dir, "relevos.jsonl");
@@ -69,7 +69,13 @@ const modules = {
   entrada: { siguientePaso: (texto) => (texto.includes("## Siguiente paso") ? "Probar la consola" : null) },
   brain: {
     listarPendientes: () => [{ id: "p-1", tipo: "conjunta", texto: "x".repeat(5000) }],
-    aprobarPendiente: async (id) => (aprobados.push(id), { id }),
+    aprobarPendiente: async (id) => {
+      if (id === "p-falla") throw new Error("Ya existe otra skill propias/x: renómbrala o rechaza este pendiente.");
+      if (id === "p-interno") throw new Error("Unexpected token } in JSON at position 3: \"token=abc\"");
+      if (id === "p-publico") throw Object.assign(new Error("agent-skills on x falló: stderr con /ruta/interna"), { publico: "No se pudo activar el paquete x." });
+      aprobados.push(id);
+      return { id };
+    },
     rechazarPendiente: (id) => ({ id }),
   },
   dueno: { nombreDueno: () => "Dueño" },
@@ -119,6 +125,27 @@ test("entorno: sin FACTORY_DATABASE_URL usa la base del servicio de la cola", ()
   assert.equal(entornoCola({ XDG_CONFIG_HOME: conf }).FACTORY_DATABASE_URL, "postgres://u@h:1/factory_work");
   assert.equal(entornoCola({ XDG_CONFIG_HOME: conf, FACTORY_DATABASE_URL: "postgres://u@h:1/propia" }).FACTORY_DATABASE_URL, "postgres://u@h:1/propia");
   assert.deepEqual(envServicio(join(conf, "no-existe")), {});
+});
+
+test("conBinarios: el panel bajo systemd encuentra agent-skills y los CLI del usuario", () => {
+  const home = "/h";
+  const existe = (d) => ["/h/.local/bin", "/h/.opencode/bin"].includes(d);
+  const env = conBinarios({ HOME: home, PATH: "/usr/local/bin:/usr/bin" }, existe);
+  assert.equal(env.PATH, "/h/.local/bin:/h/.opencode/bin:/usr/local/bin:/usr/bin");
+  const ya = { HOME: home, PATH: "/h/.local/bin:/h/.opencode/bin:/usr/bin" };
+  assert.equal(conBinarios(ya, existe), ya, "no duplica ni reordena lo que ya está");
+  assert.equal(conBinarios({ HOME: home, PATH: "./bin:/usr/bin::" }, existe).PATH, "/h/.local/bin:/h/.opencode/bin:/usr/bin", "sin entradas relativas");
+});
+
+test("Brain: un fallo al aprobar llega al panel con su motivo (409), no como 500", async () => {
+  const r = await post("/api/fabrica/brain", { id: "p-falla", accion: "aprobar" });
+  assert.equal(r.status, 409);
+  assert.match(r.body.error, /Ya existe otra skill/);
+  const interno = await post("/api/fabrica/brain", { id: "p-interno", accion: "aprobar" });
+  assert.equal(interno.status, 409);
+  assert.doesNotMatch(interno.body.error, /token|JSON/, "un error desconocido no llega al navegador");
+  const publico = await post("/api/fabrica/brain", { id: "p-publico", accion: "aprobar" });
+  assert.equal(publico.body.error, "No se pudo activar el paquete x.");
 });
 
 test("tareaPublica: sin rutas de worktree ni ramas", () => {

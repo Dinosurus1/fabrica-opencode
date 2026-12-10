@@ -466,7 +466,7 @@ export class QueueService {
     const open = tasks.filter((t) => t.status !== "integrated" && t.status !== "cancelled");
     const blocked = open
       .filter((t) => t.status === "blocked" && !t.parkedReason?.startsWith(UNROUTABLE_PREFIX))
-      .map((t) => ({ id: t.id, title: t.title, reason: t.parkedReason }));
+      .map((t) => ({ id: t.id, title: t.title, reason: t.parkedReason, since: t.updatedAt?.toISOString() ?? null }));
     let lastEventAt: Date | null = null;
     for (const task of open) {
       const at = task.updatedAt;
@@ -507,7 +507,9 @@ export class QueueService {
       this.watched.add(path);
       this.noticed.delete(`empty:${path}`);
       if (state.blocked.length > 0) {
-        const ids = state.blocked.map((t) => t.id).sort().join(",");
+        // La huella lleva cuándo se bloqueó cada una: si la misma tarea sale y vuelve a
+        // bloquearse (aunque sea entre dos sondeos), se avisa otra vez.
+        const ids = state.blocked.map((t) => `${t.id}@${t.since ?? ""}`).sort().join(",");
         const first = state.blocked[0]!;
         await say(`blocked:${path}`, ids, `Fábrica · ${name}: ${state.blocked.length} bloqueada(s)`, `${first.title}${first.reason ? ` — ${first.reason}` : ""}`);
       }
@@ -551,7 +553,7 @@ export class QueueService {
 
 export interface ProjectWatch {
   open: number;
-  blocked: Array<{ id: string; title: string; reason: string | null }>;
+  blocked: Array<{ id: string; title: string; reason: string | null; since: string | null }>;
   lastEventAt: Date | null;
   integrated: number;
 }

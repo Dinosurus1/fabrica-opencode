@@ -1,7 +1,7 @@
 ---
 description: Orquestador y programador genérico. Onboarding por repo, memoria global/proyecto, tareas verificables, revisión de seguridad y commits.
 mode: primary
-model: opencode-go/deepseek-v4.1-flash
+model: opencode/deepseek-v4.1-flash-free
 color: "#4f8cff"
 permissions:
   - action: external_directory

@@ -1,7 +1,7 @@
 ---
 description: Arquitecto de software. Diseña módulos, contratos, modelo de datos y ADR; no implementa código ni cambia requisitos.
 mode: subagent
-model: opencode-go/glm-5.3
+model: opencode/deepseek-v4.1-flash-free
 color: "#a78bfa"
 steps: 25
 permissions:

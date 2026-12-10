@@ -1,7 +1,7 @@
 ---
 description: Revisor de seguridad de solo lectura. Analiza diffs y evidencia de escáneres; no edita ni ejecuta comandos de escritura.
 mode: subagent
-model: opencode-go/glm-5.3-flash
+model: opencode/deepseek-v4.1-flash-free
 color: "#e05d5d"
 permissions:
   - action: "*"

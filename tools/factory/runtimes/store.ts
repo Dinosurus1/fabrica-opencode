@@ -14,9 +14,13 @@ import { randomUUID } from "node:crypto";
 import { anyGlobsOverlap } from "../paths.js";
 import type {
   Difficulty,
+  GraveApprovalStatus,
+  GraveCategory,
+  NewRtApproval,
   ProjectQueuePatch,
   ProjectQueueState,
   QueuePause,
+  RtApproval,
   RtClaim,
   RtEvent,
   RtTask,
@@ -70,6 +74,19 @@ export interface ClaimInput {
   owner?: string | null;
 }
 
+export interface ApprovalFilter {
+  projectPath?: string;
+  taskId?: string;
+  statuses?: GraveApprovalStatus[];
+}
+
+export interface ApprovalDecisionPatch {
+  status: Exclude<GraveApprovalStatus, "pending">;
+  decidedBy?: string | null;
+  decisionNote?: string | null;
+  decidedAt?: Date;
+}
+
 export type ClaimResult =
   | { ok: true; claim: RtClaim }
   | { ok: false; reason: string; conflictTaskId?: string };
@@ -105,6 +122,11 @@ export interface RtStore {
   nextWakeAt(): Promise<Date | null>;
   addEvent(event: RtEvent): Promise<void>;
   listEvents(taskId: string): Promise<StoredEvent[]>;
+  createApproval(approval: NewRtApproval): Promise<RtApproval>;
+  getApproval(id: string): Promise<RtApproval | null>;
+  listApprovals(filter?: ApprovalFilter): Promise<RtApproval[]>;
+  decideApproval(id: string, patch: ApprovalDecisionPatch): Promise<RtApproval>;
+  consumeApprovals(ids: string[]): Promise<RtApproval[]>;
 }
 
 function defaultQueueProject(projectPath: string): ProjectQueueState {
@@ -161,6 +183,32 @@ type Row = Record<string, unknown>;
 
 const date = (value: unknown): Date | null => (value ? new Date(value as string) : null);
 const strings = (value: unknown): string[] => (Array.isArray(value) ? value.map(String) : []);
+
+const approvalOrder = (a: RtApproval, b: RtApproval): number =>
+  a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id);
+
+/**
+ * Transiciones que admite `decideApproval`. Solo se cierra una decisión humana:
+ * `pending` puede aprobarse, rechazarse o caducar, y una aprobación ya aprobada
+ * puede caducar. `consumed` es exclusivo de `consumeApprovals`, de modo que una
+ * aprobación usada no puede revivir volviendo a `approved`.
+ */
+const APPROVAL_TRANSITIONS: Record<GraveApprovalStatus, readonly GraveApprovalStatus[]> = {
+  pending: ["approved", "rejected", "expired"],
+  approved: ["expired"],
+  rejected: [],
+  consumed: [],
+  expired: [],
+};
+
+function assertDecidable(id: string, current: GraveApprovalStatus, next: GraveApprovalStatus): void {
+  if (next === "consumed") {
+    throw new Error(`Aprobación ${id} no se decide a consumed; usa consumeApprovals.`);
+  }
+  if (!APPROVAL_TRANSITIONS[current].includes(next)) {
+    throw new Error(`Aprobación ya decidida: ${id} (${current}).`);
+  }
+}
 
 function stateFromRow(row: Row): RuntimeState {
   return {
@@ -222,6 +270,24 @@ function claimFromRow(row: Row): RtClaim {
     owner: (row.owner as string | null) ?? null,
     attemptId: (row.attempt_id as string | null) ?? null,
     heartbeatAt: date(row.heartbeat_at),
+  };
+}
+
+function approvalFromRow(row: Row): RtApproval {
+  return {
+    id: String(row.id),
+    taskId: String(row.task_id),
+    projectPath: String(row.project_path),
+    runtime: row.runtime as RuntimeId,
+    category: row.category as GraveCategory,
+    actionSummary: String(row.action_summary ?? ""),
+    commandOrPath: String(row.command_or_path ?? ""),
+    fingerprint: String(row.fingerprint ?? ""),
+    status: row.status as GraveApprovalStatus,
+    decidedBy: (row.decided_by as string | null) ?? null,
+    decidedAt: date(row.decided_at),
+    decisionNote: (row.decision_note as string | null) ?? null,
+    createdAt: date(row.created_at) ?? new Date(),
   };
 }
 
@@ -581,6 +647,98 @@ export function createPgRtStore(pool: PgPoolLike): RtStore {
         createdAt: date(row.created_at) ?? new Date(),
       }));
     },
+    async createApproval(approval) {
+      const id = randomUUID();
+      const { rows } = await pool.query(
+        `INSERT INTO factory_rt_approvals
+           (id, task_id, project_path, runtime, category, action_summary, command_or_path, fingerprint)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+         RETURNING *`,
+        [
+          id,
+          approval.taskId,
+          approval.projectPath,
+          approval.runtime,
+          approval.category,
+          approval.actionSummary,
+          approval.commandOrPath,
+          approval.fingerprint,
+        ],
+      );
+      return approvalFromRow(rows[0]!);
+    },
+    async getApproval(id) {
+      const { rows } = await pool.query("SELECT * FROM factory_rt_approvals WHERE id = $1", [id]);
+      return rows[0] ? approvalFromRow(rows[0]) : null;
+    },
+    async listApprovals(filter) {
+      const params: unknown[] = [];
+      const where: string[] = [];
+      if (filter?.projectPath) {
+        params.push(filter.projectPath);
+        where.push(`project_path = $${params.length}`);
+      }
+      if (filter?.taskId) {
+        params.push(filter.taskId);
+        where.push(`task_id = $${params.length}`);
+      }
+      if (filter?.statuses && filter.statuses.length > 0) {
+        params.push(filter.statuses);
+        where.push(`status = ANY($${params.length})`);
+      }
+      const { rows } = await pool.query(
+        `SELECT * FROM factory_rt_approvals ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+         ORDER BY created_at, id`,
+        params,
+      );
+      return rows.map(approvalFromRow);
+    },
+    async decideApproval(id, patch) {
+      const params: unknown[] = [id, patch.status];
+      // `COALESCE` deja que PostgreSQL ponga la hora si no se indica una explícita.
+      const sets = ["status = $2", "decided_at = COALESCE($3, now())"];
+      params.push(patch.decidedAt ?? null);
+      if (patch.decidedBy !== undefined) {
+        params.push(patch.decidedBy);
+        sets.push(`decided_by = $${params.length}`);
+      }
+      if (patch.decisionNote !== undefined) {
+        params.push(patch.decisionNote);
+        sets.push(`decision_note = $${params.length}`);
+      }
+      // El WHERE condiciona la transición: dos decisiones simultáneas no pueden
+      // ganar las dos, y una aprobación consumida/rechazada no vuelve a decidirse.
+      const { rows } = await pool.query(
+        `UPDATE factory_rt_approvals SET ${sets.join(", ")}
+         WHERE id = $1
+           AND ((status = 'pending' AND $2 IN ('approved', 'rejected', 'expired'))
+                OR (status = 'approved' AND $2 = 'expired'))
+         RETURNING *`,
+        params,
+      );
+      if (rows[0]) return approvalFromRow(rows[0]);
+      const { rows: existing } = await pool.query<{ status: GraveApprovalStatus }>(
+        "SELECT status FROM factory_rt_approvals WHERE id = $1",
+        [id],
+      );
+      if (!existing[0]) throw new Error(`Aprobación no encontrada: ${id}`);
+      assertDecidable(id, existing[0].status, patch.status);
+      throw new Error(`No se pudo decidir la aprobación ${id}; el estado cambió al mismo tiempo.`);
+    },
+    async consumeApprovals(ids) {
+      if (ids.length === 0) return [];
+      const { rows } = await pool.query(
+        `WITH consumed AS (
+           UPDATE factory_rt_approvals SET status = 'consumed'
+           WHERE id = ANY($1::uuid[]) AND status = 'approved'
+           RETURNING *
+         )
+         SELECT * FROM consumed ORDER BY created_at, id`,
+        [ids],
+      );
+      // Ordenar en SQL conserva los microsegundos que se pierden al crear Date.
+      return rows.map(approvalFromRow);
+    },
   };
   return store;
 }
@@ -604,6 +762,7 @@ export function createMemoryRtStore(): RtStore & {
 } {
   const states = new Map<string, RuntimeState>();
   const tasks = new Map<string, RtTask>();
+  const approvals = new Map<string, RtApproval>();
   const projects = new Map<string, ProjectQueueState>();
   const claims: RtClaim[] = [];
   const events: StoredEvent[] = [];
@@ -625,6 +784,10 @@ export function createMemoryRtStore(): RtStore & {
 
   function notifyTask(op: string, task: RtTask) {
     notify("factory_rt_tasks", op, task.projectPath, task.id, task.status);
+  }
+
+  function notifyApproval(op: string, approval: RtApproval) {
+    notify("factory_rt_approvals", op, approval.projectPath, approval.taskId, approval.status);
   }
 
   return {
@@ -868,6 +1031,67 @@ export function createMemoryRtStore(): RtStore & {
     },
     async listEvents(taskId) {
       return events.filter((event) => event.taskId === taskId).map(clone);
+    },
+    async createApproval(input) {
+      if (!tasks.has(input.taskId)) throw new Error(`Tarea no encontrada: ${input.taskId}`);
+      const id = randomUUID();
+      const approval: RtApproval = {
+        id,
+        taskId: input.taskId,
+        projectPath: input.projectPath,
+        runtime: input.runtime,
+        category: input.category,
+        actionSummary: input.actionSummary,
+        commandOrPath: input.commandOrPath,
+        fingerprint: input.fingerprint,
+        status: "pending",
+        decidedBy: null,
+        decidedAt: null,
+        decisionNote: null,
+        createdAt: new Date(),
+      };
+      approvals.set(id, approval);
+      notifyApproval("INSERT", approval);
+      return clone(approval);
+    },
+    async getApproval(id) {
+      const approval = approvals.get(id);
+      return approval ? clone(approval) : null;
+    },
+    async listApprovals(filter) {
+      return [...approvals.values()]
+        .filter((approval) => !filter?.projectPath || approval.projectPath === filter.projectPath)
+        .filter((approval) => !filter?.taskId || approval.taskId === filter.taskId)
+        .filter(
+          (approval) =>
+            !filter?.statuses || filter.statuses.length === 0 || filter.statuses.includes(approval.status),
+        )
+        .sort(approvalOrder)
+        .map(clone);
+    },
+    async decideApproval(id, patch) {
+      const approval = approvals.get(id);
+      if (!approval) throw new Error(`Aprobación no encontrada: ${id}`);
+      assertDecidable(id, approval.status, patch.status);
+      const previousStatus = approval.status;
+      approval.status = patch.status;
+      if (patch.decidedBy !== undefined) approval.decidedBy = clone(patch.decidedBy);
+      if (patch.decisionNote !== undefined) approval.decisionNote = clone(patch.decisionNote);
+      approval.decidedAt = clone(patch.decidedAt ?? new Date());
+      // Como el trigger de la 017: solo el cambio de estado avisa.
+      if (approval.status !== previousStatus) notifyApproval("UPDATE", approval);
+      return clone(approval);
+    },
+    async consumeApprovals(ids) {
+      const wanted = new Set(ids);
+      const consumed: RtApproval[] = [];
+      for (const approval of approvals.values()) {
+        if (!wanted.has(approval.id) || approval.status !== "approved") continue;
+        approval.status = "consumed";
+        notifyApproval("UPDATE", approval);
+        consumed.push(clone(approval));
+      }
+      return consumed.sort(approvalOrder);
     },
   };
 }

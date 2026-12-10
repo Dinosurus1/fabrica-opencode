@@ -148,3 +148,42 @@ export interface RtEvent {
   kind: string;
   detail: Record<string, unknown>;
 }
+
+/** Categorías de acción grave que exigen aprobación humana puntual. */
+export type GraveCategory =
+  | "rm_non_temp"
+  | "git_destructive_or_remote"
+  | "privilege_escalation"
+  | "sql_destructive"
+  | "outside_worktree_write"
+  | "no_tocar_violation"
+  | "opaque_wrapper";
+
+export type GraveApprovalStatus = "pending" | "approved" | "rejected" | "consumed" | "expired";
+
+/** Solicitud de aprobación de una acción grave, ligada a una tarea y a su huella. */
+export interface RtApproval {
+  id: string;
+  taskId: string;
+  projectPath: string;
+  runtime: RuntimeId;
+  category: GraveCategory;
+  actionSummary: string;
+  commandOrPath: string;
+  fingerprint: string;
+  status: GraveApprovalStatus;
+  decidedBy: string | null;
+  decidedAt: Date | null;
+  decisionNote: string | null;
+  createdAt: Date;
+}
+
+export interface NewRtApproval {
+  taskId: string;
+  projectPath: string;
+  runtime: RuntimeId;
+  category: GraveCategory;
+  actionSummary: string;
+  commandOrPath: string;
+  fingerprint: string;
+}

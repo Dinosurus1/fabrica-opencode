@@ -45,7 +45,7 @@ entrada_desktop() {
   cat <<EOF
 [Desktop Entry]
 Type=Application
-Name=Fábrica
+Name=Fabrica Panel
 GenericName=Consola de la fábrica
 Comment=Cola en vivo, relevos y decisiones pendientes
 Exec=${bin_dir}/${nombre}${exec_args}
@@ -99,7 +99,7 @@ if [[ "${1:-}" == "--inicio" ]]; then
 fi
 
 command -v update-desktop-database >/dev/null && update-desktop-database "$apps_dir" >/dev/null 2>&1 || true
-echo "Instalada: ${bin_dir}/${nombre} (menú de aplicaciones: «Fábrica»)."
+echo "Instalada: ${bin_dir}/${nombre} (menú de aplicaciones: «Fabrica Panel»)."
 [[ "${1:-}" == "--inicio" ]] && echo "Se abrirá oculta en la bandeja al iniciar sesión."
 [[ -d "$respaldo" ]] && echo "Versión anterior respaldada en ${respaldo}"
 exit 0

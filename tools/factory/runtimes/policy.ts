@@ -178,6 +178,13 @@ export interface DecideInput {
   exclude?: readonly RuntimeId[];
   /** Familia del autor: en revisiones se evita. */
   authorFamily?: ModelFamily | null;
+  /**
+   * Si solo queda la familia del autor, ¿se le asigna igualmente la revisión
+   * (independencia rota)? Por defecto no: la revisión espera a otra familia.
+   * Una autorrevisión que pide cambios no converge (31 rondas de DeepSeek
+   * sobre su propio código el 09-12, hasta agotar el saldo).
+   */
+  allowSameFamily?: boolean;
   /** Runtimes con modo headless/pull disponible; por defecto todos. */
   enabledRuntimes?: readonly RuntimeId[];
   softLimit?: (runtime: RuntimeId, group: string) => number | null;
@@ -331,7 +338,7 @@ export function decide(input: DecideInput): Decision {
   }
 
   if (nearLimitBackup) return nearLimitBackup;
-  if (sameFamilyBackup) {
+  if (sameFamilyBackup && input.allowSameFamily) {
     return {
       action: "assign",
       target: sameFamilyBackup,
@@ -344,6 +351,18 @@ export function decide(input: DecideInput): Decision {
   const resumeAt = resumeCandidates.length > 0
     ? new Date(Math.min(...resumeCandidates.map((date) => date.getTime())))
     : null;
+  if (sameFamilyBackup) {
+    // Mismo prefijo que el resto de «sin alternativa»: el servicio la reintenta sola.
+    const only = formatTarget(sameFamilyBackup);
+    return {
+      action: "park",
+      resumeAt,
+      reason: resumeAt
+        ? `Ninguna alternativa adecuada: solo queda ${only}, de la familia del autor; la revisión espera a otra familia (próxima disponibilidad ${resumeAt.toISOString()})`
+        : `Ninguna alternativa adecuada: solo queda ${only}, de la familia del autor; habilita otra familia o permite la misma en el contrato (allowSameFamilyAudit)`,
+      skipped,
+    };
+  }
   return {
     action: "park",
     resumeAt,

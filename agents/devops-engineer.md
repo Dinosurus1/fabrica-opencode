@@ -1,7 +1,7 @@
 ---
 description: Ingeniero DevOps. Prepara Docker, CI/CD, entornos, runbooks, health checks y rollback. No despliega a producción sin aprobación humana.
 mode: subagent
-model: opencode-go/glm-5.3
+model: opencode/deepseek-v4.1-flash-free
 color: "#f97316"
 steps: 25
 permissions:

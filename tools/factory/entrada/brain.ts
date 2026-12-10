@@ -15,9 +15,9 @@
  * (`repos/propias*`, `packs.conf`), más el comando `agent-skills`.
  */
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { runArgv, tail } from "../exec.js";
 import { slugify } from "../paths.js";
@@ -198,6 +198,19 @@ function cargarPendiente(id: string, env: NodeJS.ProcessEnv): Pendiente {
   return hit[0]!;
 }
 
+/** Id ya decidido (archivado): un reenvío tras perder la respuesta no es un error. */
+function yaDecidido(id: string, decision: "aprobado" | "rechazado", env: NodeJS.ProcessEnv): string | null {
+  const dir = join(pendientesDir(env), "_archivo", decision);
+  if (!/^[\w.-]{1,120}$/.test(id) || !existsSync(dir)) return null;
+  const hit = readdirSync(dir).filter((f) => f.endsWith(".json") && f.startsWith(id));
+  return hit.length === 1 ? hit[0]!.replace(/\.json$/, "") : null;
+}
+
+/** Error con un texto apto para el panel (sin salidas de comandos ni rutas internas). */
+export function errorPublico(mensaje: string, publico: string): Error {
+  return Object.assign(new Error(mensaje), { publico });
+}
+
 /** Mueve el pendiente a `_archivo/<decision>/` (nunca se borra). */
 function archivar(p: Pendiente, decision: "aprobado" | "rechazado", env: NodeJS.ProcessEnv): void {
   const dir = join(pendientesDir(env), "_archivo", decision);
@@ -205,8 +218,26 @@ function archivar(p: Pendiente, decision: "aprobado" | "rechazado", env: NodeJS.
   renameSync(join(pendientesDir(env), `${p.id}.json`), join(dir, `${p.id}.json`));
 }
 
-export function rechazarPendiente(id: string, env: NodeJS.ProcessEnv = process.env): Pendiente {
+/** Marca de que la aprobación de este pendiente creó la carpeta de la skill. */
+function marcaSkill(id: string, env: NodeJS.ProcessEnv): string {
+  return join(pendientesDir(env), "_archivo", "skills-creadas", id);
+}
+
+export async function rechazarPendiente(id: string, env: NodeJS.ProcessEnv = process.env): Promise<Pendiente> {
   const p = cargarPendiente(id, env);
+  // Una aprobación fallida de ESTE pendiente pudo dejar su skill en el paquete:
+  // se retira (a `_archivo/`, nunca se borra) y se sincroniza para quitar las
+  // copias instaladas. La skill de otro pendiente con el mismo nombre no se toca.
+  const marca = marcaSkill(p.id, env);
+  if (p.tipo === "skill" && p.skill && existsSync(marca)) {
+    const dir = readFileSync(marca, "utf8").trim();
+    if (dir && existsSync(dir)) {
+      const destino = join(agentSkillsHome(env), "_archivo", `${basename(dirname(dir))}-${basename(dir)}-${p.id}`);
+      mkdirSync(dirname(destino), { recursive: true });
+      renameSync(dir, destino);
+      await runArgv(["agent-skills", "sync"], process.cwd(), 120_000, { env, stdin: "ignore" }).catch(() => null);
+    }
+  }
   archivar(p, "rechazado", env);
   return p;
 }
@@ -237,6 +268,18 @@ export function contenidoSkill(s: SkillPropia, agente: AgenteId, proyecto: strin
   ].join("\n");
 }
 
+/** Escribe completo o nada: un fallo a mitad no deja un SKILL.md truncado. */
+function escribirAtomico(archivo: string, contenido: string): void {
+  const tmp = `${archivo}.tmp-${process.pid}`;
+  writeFileSync(tmp, contenido, { flag: "w" });
+  renameSync(tmp, archivo);
+}
+
+/** SKILL.md sin la línea de origen (lleva la fecha de aprobación). */
+function sinOrigen(texto: string): string {
+  return texto.replace(/^ {2}origen: .*$/m, "").trim();
+}
+
 /** Añade el paquete a packs.conf si falta. */
 export function asegurarPack(pack: string, descripcion: string, env: NodeJS.ProcessEnv = process.env): boolean {
   const conf = join(agentSkillsHome(env), "packs.conf");
@@ -258,7 +301,33 @@ export interface Aprobacion {
  * packs.conf + `agent-skills on` (global o solo en el proyecto de origen).
  */
 export async function aprobarPendiente(id: string, env: NodeJS.ProcessEnv = process.env, ahora = new Date()): Promise<Aprobacion> {
+  const hecho = listarPendientes(env).some((x) => x.id.startsWith(id)) ? null : yaDecidido(id, "aprobado", env);
+  if (hecho) return { pendiente: JSON.parse(readFileSync(join(pendientesDir(env), "_archivo", "aprobado", `${hecho}.json`), "utf8")) as Pendiente, detalle: "ya estaba aprobado" };
   const p = cargarPendiente(id, env);
+  // Dos aprobaciones a la vez (doble clic, panel y CLI) no ejecutan la activación en paralelo.
+  const candado = join(pendientesDir(env), `${p.id}.lock`);
+  const archivoCandados = join(pendientesDir(env), "_archivo", "candados");
+  mkdirSync(archivoCandados, { recursive: true });
+  // Un candado de más de 10 min es de un proceso caído (la activación tarda como mucho 2 min).
+  if (existsSync(candado) && Date.now() - statSync(candado).mtimeMs > 10 * 60_000) renameSync(candado, join(archivoCandados, `${p.id}.caducado-${Date.now()}`));
+  try {
+    writeFileSync(candado, String(process.pid), { flag: "wx" });
+  } catch {
+    throw errorPublico(`Aprobación de ${p.id} ya en curso (${candado}).`, "Esta aprobación ya está en curso; espera unos segundos.");
+  }
+  try {
+    // Otro proceso pudo decidirlo entre la lectura y el candado.
+    if (!existsSync(join(pendientesDir(env), `${p.id}.json`))) {
+      if (yaDecidido(p.id, "aprobado", env)) return { pendiente: p, detalle: "ya estaba aprobado" };
+      throw errorPublico(`El pendiente ${p.id} ya se decidió.`, "Ese pendiente ya se decidió desde otra ventana.");
+    }
+    return await aplicarAprobacion(p, env, ahora);
+  } finally {
+    renameSync(candado, join(archivoCandados, `${p.id}.${Date.now()}`));
+  }
+}
+
+async function aplicarAprobacion(p: Pendiente, env: NodeJS.ProcessEnv, ahora: Date): Promise<Aprobacion> {
   let detalle: string;
   if (p.tipo === "conjunta") {
     const privado = p.privado === true || esPrivado(p.texto ?? "", terminosPrivados(env));
@@ -272,13 +341,30 @@ export async function aprobarPendiente(id: string, env: NodeJS.ProcessEnv = proc
     const proyecto: Proyecto | null = p.proyecto ? (listarProyectos(env).find((x) => x.slug === p.proyecto) ?? null) : null;
     const pack = packDeSkill(s, proyecto?.slug ?? null);
     const dir = join(agentSkillsHome(env), "repos", pack, s.nombre);
-    if (existsSync(dir)) throw new Error(`Ya existe la skill ${pack}/${s.nombre}.`);
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "SKILL.md"), contenidoSkill(s, p.agente, p.proyecto, ahora, env), { flag: "wx" });
+    const contenido = contenidoSkill(s, p.agente, p.proyecto, ahora, env);
+    if (existsSync(dir)) {
+      // Una aprobación anterior pudo crear la skill y fallar al activarla
+      // (09-12: agent-skills fuera del PATH de la consola): si es la misma, solo
+      // se reintenta la activación. Otra skill con ese nombre no se pisa.
+      const archivo = join(dir, "SKILL.md");
+      if (!existsSync(archivo)) escribirAtomico(archivo, contenido);
+      else if (sinOrigen(readFileSync(archivo, "utf8")) !== sinOrigen(contenido)) throw new Error(`Ya existe otra skill ${pack}/${s.nombre}: renómbrala o rechaza este pendiente.`);
+    } else {
+      const marca = marcaSkill(p.id, env);
+      mkdirSync(dirname(marca), { recursive: true });
+      writeFileSync(marca, dir);
+      mkdirSync(dir, { recursive: true });
+      escribirAtomico(join(dir, "SKILL.md"), contenido);
+    }
     asegurarPack(pack, pack === "propias" ? `Skills creadas por los agentes y aprobadas por ${dueno(env)} (todos los proyectos).` : `Skills propias del proyecto ${proyecto?.slug ?? p.proyecto}.`, env);
     const argv = ["agent-skills", "on", pack, ...(pack !== "propias" && proyecto ? ["--project", proyecto.ruta] : [])];
     const r = await runArgv(argv, proyecto?.ruta ?? process.cwd(), 120_000, { env, stdin: "ignore" });
-    if (r.exitCode !== 0) throw new Error(`Skill creada en ${dir}, pero ${argv.join(" ")} falló: ${tail(r.stderr || r.error || r.stdout, 300)}`);
+    if (r.exitCode !== 0) {
+      throw errorPublico(
+        `Skill creada en ${dir}, pero ${argv.join(" ")} falló: ${tail(r.stderr || r.error || r.stdout, 300)}`,
+        `La skill ${s.nombre} quedó creada, pero no se pudo activar el paquete ${pack}. Reintenta; si sigue, prueba «factory memoria aprobar ${p.id.slice(0, 8)}» en la terminal.`,
+      );
+    }
     detalle = `skill ${s.nombre} en ${dir}; paquete ${pack} activo ${pack === "propias" ? "para todos" : `en ${proyecto?.nombre}`}`;
   }
   archivar(p, "aprobado", env);

@@ -14,7 +14,7 @@ import { execFile } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -52,8 +52,34 @@ function readJson(req, limit = 16 * 1024) {
   });
 }
 
+/** Errores del Brain que se pueden mostrar tal cual en el panel. */
+const SEGUROS = /^(La memoria conjunta está llena|Ya existe otra skill|No hay pendiente|Id ambiguo|Nombre de skill no válido|La skill \S+ (necesita|no tiene))/;
+
 function badRequest(message) {
   return Object.assign(new Error(message), { status: 400 });
+}
+
+/**
+ * El servicio de systemd arranca la consola con `PATH=/usr/local/bin:/usr/bin`:
+ * sin esto, aprobar una skill (`agent-skills`) o lanzar un agente desde el
+ * panel falla con ENOENT (09-12). Añade los directorios de binarios del
+ * usuario que existan y falten, sin quitar nada.
+ * @param {NodeJS.ProcessEnv} env
+ * @param {(dir: string) => boolean} [existe]
+ */
+export function conBinarios(env, existe = existsSync) {
+  const home = env.HOME || homedir();
+  // Solo rutas absolutas: una entrada relativa (`./bin`) resolvería binarios del proyecto.
+  const actual = (env.PATH ?? "").split(":").filter((dir) => dir.startsWith("/"));
+  const extra = [
+    join(home, ".local", "bin"),
+    dirname(process.execPath),
+    join(home, ".opencode", "bin"),
+    join(home, ".cargo", "bin"),
+    join(home, ".local", "share", "mise", "shims"),
+  ].filter((dir, i, all) => all.indexOf(dir) === i && !actual.includes(dir) && existe(dir));
+  const path = [...extra, ...actual].join(":");
+  return path === env.PATH ? env : { ...env, PATH: path };
 }
 
 /**
@@ -101,11 +127,11 @@ export function databaseUrl(env) {
 }
 
 /** Módulos compilados de la fábrica; compila con el lanzador si faltan o están viejos. */
-async function loadModules(repo) {
+async function loadModules(repo, env = process.env) {
   const build = join(repo, "plugins", "factory", ".cli-build", "tools", "factory");
   const launcher = join(repo, "scripts", "factory");
   // Asíncrono: la primera petición espera a la compilación sin bloquear al resto del servidor.
-  if (existsSync(launcher)) await new Promise((done) => execFile(launcher, ["help"], { timeout: 180_000 }, () => done()));
+  if (existsSync(launcher)) await new Promise((done) => execFile(launcher, ["help"], { timeout: 180_000, env }, () => done()));
   const load = (rel) => import(pathToFileURL(join(build, rel)).href);
   const [store, serviceCli, registro, brain, relevo, entrada, dueno] = await Promise.all([
     load("runtimes/store.js"),
@@ -150,7 +176,8 @@ function ultimasLineas(file, max) {
  * @param {{ repo: string, env?: NodeJS.ProcessEnv, deps?: object }} options
  *   `deps` (pruebas): { store, modules, metrics? } para no tocar PostgreSQL.
  */
-export function createFabricaApi({ repo, env = process.env, deps = null }) {
+export function createFabricaApi({ repo, env: envBase = process.env, deps = null }) {
+  const env = conBinarios(envBase);
   let ready = null;
   let pool = null;
   const sse = new Set();
@@ -161,7 +188,7 @@ export function createFabricaApi({ repo, env = process.env, deps = null }) {
   async function context() {
     if (deps) return deps;
     ready ??= (async () => {
-      const modules = await loadModules(repo);
+      const modules = await loadModules(repo, env);
       const url = databaseUrl(entornoCola(env));
       if (!url) return { modules, store: null, metrics: null };
       const require = createRequire(join(repo, "plugins", "factory", "package.json"));
@@ -356,8 +383,19 @@ export function createFabricaApi({ repo, env = process.env, deps = null }) {
     "POST /api/fabrica/brain": async (ctx, req) => {
       const body = await readJson(req);
       if (typeof body.id !== "string" || !/^[\w.-]{1,120}$/.test(body.id)) throw badRequest("Identificador no válido.");
-      if (body.accion === "aprobar") return { ok: true, resultado: await ctx.modules.brain.aprobarPendiente(body.id, env) };
-      if (body.accion === "rechazar") return { ok: true, resultado: ctx.modules.brain.rechazarPendiente(body.id, env) };
+      if (body.accion === "aprobar") {
+        try {
+          return { ok: true, resultado: await ctx.modules.brain.aprobarPendiente(body.id, env) };
+        } catch (error) {
+          // Fallos del dominio: el dueño ve el motivo (409), pero solo textos conocidos;
+          // salidas de comandos o JSON roto quedan en el journal, no en el navegador.
+          const mensaje = error instanceof Error ? error.message : String(error);
+          const publico = typeof error?.publico === "string" ? error.publico : SEGUROS.test(mensaje) ? mensaje.split("\n")[0].slice(0, 240) : null;
+          if (!publico) console.error("[factory-console] aprobar", body.id, mensaje);
+          throw Object.assign(new Error(publico ?? "No se pudo aprobar. Revisa el detalle con «factory memoria aprobar» en la terminal."), { status: 409 });
+        }
+      }
+      if (body.accion === "rechazar") return { ok: true, resultado: await ctx.modules.brain.rechazarPendiente(body.id, env) };
       throw badRequest("«accion» debe ser aprobar o rechazar.");
     },
   };

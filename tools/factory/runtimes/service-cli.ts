@@ -8,7 +8,7 @@
  * cadena de conexión.
  */
 
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { chmod, mkdir, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -292,6 +292,38 @@ export function unitPath(home = homedir()): string {
 
 export function envFilePath(home = homedir()): string {
   return join(home, ".config/factory/servicio.env");
+}
+
+/** Archivo de entorno del servicio: `$XDG_CONFIG_HOME/factory/servicio.env` o `~/.config/...`. */
+export function serviceEnvFile(env: NodeJS.ProcessEnv = process.env): string {
+  return join(env.XDG_CONFIG_HOME || join(env.HOME ?? homedir(), ".config"), "factory", "servicio.env");
+}
+
+/**
+ * Lee una variable del archivo de entorno del servicio (formato systemd:
+ * `CLAVE=valor`, con el valor opcionalmente entre comillas simples o dobles).
+ * Si se repite la clave, manda la última asignación, como en la consola.
+ * Devuelve `undefined` si el archivo no existe, la clave no está o el valor
+ * queda vacío. No muta el entorno del proceso.
+ */
+export function readServiceEnvVar(name: string, file: string = serviceEnvFile()): string | undefined {
+  let text: string;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch {
+    return undefined;
+  }
+  const key = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = new RegExp(`^\\s*${key}=(.*)$`);
+  let result: string | undefined;
+  for (const line of text.split(/\r?\n/)) {
+    const match = pattern.exec(line);
+    if (!match) continue;
+    let value = match[1]!.trim();
+    if (value.length >= 2 && (value[0] === "'" || value[0] === '"') && value.endsWith(value[0]!)) value = value.slice(1, -1);
+    result = value || undefined;
+  }
+  return result;
 }
 
 /**

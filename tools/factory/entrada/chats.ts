@@ -235,7 +235,8 @@ export async function chatsDelProyecto(
   agentes?: readonly AgenteId[],
   incluirCola = false,
 ): Promise<Chat[]> {
-  const quiere = (a: AgenteId) => !agentes || agentes.includes(a);
+  // Un proyecto cliente nunca va a OpenCode: ni se listan ni se ejecuta `opencode session list` en él.
+  const quiere = (a: AgenteId) => (!agentes || agentes.includes(a)) && !(proyecto.cliente && a === "opencode");
   const al = alcance(proyecto, env, incluirCola);
   const partes = await Promise.all([
     quiere("antigravity") ? chatsAntigravity(proyecto, al, env) : [],

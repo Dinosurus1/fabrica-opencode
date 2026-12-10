@@ -1,7 +1,7 @@
 ---
 description: Revisa un plan por fases antes de ejecutarlo. Solo lectura; no edita, no ejecuta tests y no aprueba por el orquestador.
 mode: subagent
-model: opencode-go/claude-haiku-5-5
+model: opencode/deepseek-v4.1-flash-free
 color: "#c084fc"
 steps: 10
 permissions:

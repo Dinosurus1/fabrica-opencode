@@ -1012,9 +1012,21 @@ export function SessionsPage() {
       let profileWarning: string | null = null;
       if (draft.profileId) {
         try {
+          // Igual que en Models y en el selector de la sesión: sin aprobación de un
+          // solo uso, profiles.apply responde «Falta approval_id».
+          const approval = await rpc<{ approved: boolean; approval_id?: string; issues?: Array<{ message: string }> }>(
+            "profiles.approval_request",
+            { profile_id: draft.profileId, session_id: created.id },
+            directory,
+          );
+          if (!approval.approved || !approval.approval_id) {
+            throw new Error(
+              approval.issues?.map((issue) => issue.message).join(" · ") ?? "La aprobación del perfil no fue concedida.",
+            );
+          }
           const applied = await rpc<{ applied: boolean; warnings?: string[]; session_updated?: boolean }>(
             "profiles.apply",
-            { id: draft.profileId, confirmed: true, session_id: created.id },
+            { id: draft.profileId, confirmed: true, session_id: created.id, approval_id: approval.approval_id },
             directory,
           );
           if (!applied.applied) {

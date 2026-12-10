@@ -379,10 +379,61 @@ test("brain: pendientes se aprueban (conjunta y skill) o se archivan, nunca se b
   assert.match(r.detalle, /paquete propias activo para todos/);
   assert.match(readFileSync(join(skills, "repos/propias/exportar-glb/SKILL.md"), "utf8"), /^---\nname: exportar-glb\ndescription: "Úsala al exportar/);
   assert.match(readFileSync(join(skills, "packs.conf"), "utf8"), /@pack propias .*\npropias\s+auto\s+propias\/\*/);
-  rechazarPendiente(malo.id, env);
+  await rechazarPendiente(malo.id, env);
   assert.equal(listarPendientes(env).length, 0);
   assert.ok(existsSync(join(factory, "pendientes/_archivo/rechazado", `${malo.id}.json`)));
   assert.ok(existsSync(join(factory, "pendientes/_archivo/aprobado", `${sk.id}.json`)));
+});
+
+test("brain: aprobar una skill que se creó pero no se activó reintenta la activación (09-12: 500 en el panel)", async () => {
+  const { skills, env } = entornoBrain();
+  const skill = { nombre: "promocion-limpia", descripcion: "Úsala al promover la fábrica a producción", cuerpo: "1. Rama limpia.\n2. check-publico.\n3. Backup y restore-check antes de migrar en producción.", ambito: "global" as const };
+  const sk = guardarPendiente({ tipo: "skill", agente: "claude", proyecto: null, motivo: "x", skill }, env);
+  // Primer intento como el de la consola bajo systemd: sin agent-skills en el PATH.
+  await assert.rejects(aprobarPendiente(sk.id, { ...env, PATH: binarios() }), /Skill creada en .*agent-skills on propias.*falló/);
+  assert.ok(existsSync(join(skills, "repos/propias/promocion-limpia/SKILL.md")));
+  assert.equal(listarPendientes(env).length, 1, "sigue pendiente");
+  // Reintento otro día (cambia la fecha de origen): no choca con «Ya existe», solo activa.
+  const r = await aprobarPendiente(sk.id, env, new Date("2026-12-10T12:00:00Z"));
+  assert.match(r.detalle, /paquete propias activo para todos/);
+  assert.equal(listarPendientes(env).length, 0);
+  // Otra skill distinta con el mismo nombre no se pisa.
+  const otra = guardarPendiente({ tipo: "skill", agente: "codex", proyecto: null, motivo: "x", skill: { ...skill, cuerpo: `${skill.cuerpo}\n4. Otra cosa distinta para el ejemplo.` } }, env);
+  await assert.rejects(aprobarPendiente(otra.id, env), /Ya existe otra skill propias\/promocion-limpia/);
+  assert.doesNotMatch(readFileSync(join(skills, "repos/propias/promocion-limpia/SKILL.md"), "utf8"), /Otra cosa/);
+  // Reenviar la aprobación ya hecha (se perdió la respuesta) no es un error.
+  assert.equal((await aprobarPendiente(sk.id, env)).detalle, "ya estaba aprobado");
+});
+
+test("brain: aprobar a la vez no activa dos veces; rechazar retira la skill a medio activar", async () => {
+  const { skills, factory, env } = entornoBrain();
+  const skill = { nombre: "doble-clic", descripcion: "Úsala para comprobar aprobaciones simultáneas", cuerpo: "1. Uno.\n2. Dos.\n3. Tres pasos con texto suficiente para que la validación de la skill la acepte.", ambito: "global" as const };
+  const sk = guardarPendiente({ tipo: "skill", agente: "claude", proyecto: null, motivo: "x", skill }, env);
+  // agent-skills lento: la segunda aprobación llega mientras corre la primera.
+  const bin = binarios();
+  writeFileSync(join(bin, "agent-skills"), "#!/bin/sh\n/usr/bin/sleep 0.4\nexit 0\n");
+  chmodSync(join(bin, "agent-skills"), 0o755);
+  const lento = { ...env, PATH: bin };
+  const primera = aprobarPendiente(sk.id, lento);
+  await new Promise((ok) => setTimeout(ok, 100));
+  await assert.rejects(aprobarPendiente(sk.id, lento), (e: Error & { publico?: string }) => /en curso/.test(e.publico ?? ""));
+  assert.match((await primera).detalle, /paquete propias activo/);
+  assert.ok(!existsSync(join(factory, "pendientes", `${sk.id}.lock`)), "el candado se retira al terminar");
+  // Rechazo tras una activación fallida: la skill sale del paquete (a _archivo, no se borra).
+  const otra = guardarPendiente({ tipo: "skill", agente: "codex", proyecto: null, motivo: "x", skill: { ...skill, nombre: "a-medias" } }, env);
+  await assert.rejects(aprobarPendiente(otra.id, { ...env, PATH: binarios() }));
+  assert.ok(existsSync(join(skills, "repos/propias/a-medias/SKILL.md")));
+  await rechazarPendiente(otra.id, env);
+  assert.ok(!existsSync(join(skills, "repos/propias/a-medias")), "ya no está en el paquete");
+  assert.ok(existsSync(join(skills, "_archivo", `propias-a-medias-${otra.id}`, "SKILL.md")), "archivada, no borrada");
+  // Rechazar un duplicado de una skill ya aprobada no la retira: no la creó ese pendiente.
+  const dup = guardarPendiente({ tipo: "skill", agente: "codex", proyecto: null, motivo: "x", skill }, env);
+  await rechazarPendiente(dup.id, env);
+  assert.ok(existsSync(join(skills, "repos/propias/doble-clic/SKILL.md")), "la skill aprobada sigue en su paquete");
+  // Panel y CLI a la vez: el segundo ve el pendiente ya archivado al tomar el candado.
+  const tarde = guardarPendiente({ tipo: "conjunta", agente: "claude", proyecto: null, motivo: "x", texto: "- Dato duradero de prueba para la carrera." }, env);
+  await aprobarPendiente(tarde.id, env);
+  assert.equal((await aprobarPendiente(tarde.id, env)).detalle, "ya estaba aprobado");
 });
 
 test("brain: validación de skills y paquete según ámbito", () => {

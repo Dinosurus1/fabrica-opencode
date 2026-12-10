@@ -101,8 +101,25 @@ export interface ProjectConfig {
    * tampoco existe, solo cuando hay un único runtime habilitado.
    */
   allowSameFamilyAudit?: boolean | null;
+  /**
+   * Rondas seguidas de «cambios solicitados» antes de bloquear la tarea y avisar
+   * al dueño. Sin valor: `FACTORY_MAX_REVIEW_ROUNDS`, y si tampoco existe, 3.
+   */
+  maxReviewRounds?: number | null;
   /** Cadenas propias por rol (sustituyen a la matriz por defecto). */
   roles?: Partial<Record<TaskRole, string[]>>;
+}
+
+export const DEFAULT_MAX_REVIEW_ROUNDS = 3;
+
+/** Contrato, luego `FACTORY_MAX_REVIEW_ROUNDS`, luego 3; siempre un entero ≥ 1. */
+export function maxReviewRounds(config: Pick<ProjectConfig, "maxReviewRounds">, env: NodeJS.ProcessEnv): number {
+  for (const value of [config.maxReviewRounds, env.FACTORY_MAX_REVIEW_ROUNDS]) {
+    if (value === null || value === undefined || value === "") continue;
+    const rounds = Number(value);
+    if (Number.isInteger(rounds) && rounds >= 1) return rounds;
+  }
+  return DEFAULT_MAX_REVIEW_ROUNDS;
 }
 
 /**
@@ -315,6 +332,7 @@ export async function loadProjectConfig(projectPath: string, contractsDir?: stri
     runtimes: raw.runtimes ? parseRuntimeList(raw.runtimes, file) : null,
     auditor: raw.auditor ? parseAuditorList(raw.auditor, file) : [],
     allowSameFamilyAudit: typeof raw.allowSameFamilyAudit === "boolean" ? raw.allowSameFamilyAudit : null,
+    maxReviewRounds: typeof raw.maxReviewRounds === "number" ? raw.maxReviewRounds : null,
     roles: parseRoles(raw.roles, file),
   };
 }
@@ -497,6 +515,7 @@ export class Orchestrator {
       exclude: options.exclude,
       sensitive: options.sensitive ?? false,
       authorFamily: options.authorFamily ?? null,
+      allowSameFamily: settings.sameFamily.allowed,
       softLimit: (runtime, group) => softLimitFor(runtime, group, this.env),
     });
   }
@@ -646,6 +665,22 @@ export class Orchestrator {
   /** Asigna (o aparca) una tarea según la política; escribe la bandeja. */
   async route(taskId: string, exclude: RuntimeId[] = []): Promise<Decision> {
     const task = (await this.store.getTask(taskId))!;
+    // Un listado previo (reintento, reanudación) pudo quedarse viejo: lo cerrado no se reabre,
+    // y lo que otro runtime ya reclamó no se toca (todos los llamadores pasan antes a queued).
+    if (task.status === "cancelled" || task.status === "integrated" || task.status === "claimed") {
+      return { action: "park", resumeAt: null, reason: `tarea ${task.status}; no se reasigna`, skipped: [] };
+    }
+    if (task.role === "review" && task.reviewOf) {
+      const parent = await this.store.getTask(task.reviewOf);
+      if (parent?.status !== "ready_for_review") {
+        // Sin esto, una revisión aparcada o bloqueada de una tarea cancelada se reintentaba sin fin.
+        const reason = `revisión obsoleta: la tarea está en ${parent?.status ?? "?"}`;
+        await this.clearInbox(task);
+        await this.store.updateTask(task.id, { status: "cancelled", assignedRuntime: null, assignedModel: null, resumeAt: null });
+        await this.store.addEvent({ taskId: task.id, runtime: null, kind: "cancelled", detail: { reason } });
+        return { action: "park", resumeAt: null, reason, skipped: [] };
+      }
+    }
     let authorFamily: ReturnType<typeof modelFamily> | null = null;
     if (task.role === "review" && task.authorRuntime) {
       authorFamily = targetFamily({ runtime: task.authorRuntime, model: task.authorModel });
@@ -654,6 +689,12 @@ export class Orchestrator {
     const reviewed = task.reviewOf ? await this.store.getTask(task.reviewOf) : null;
     const sensitive = this.isSensitiveForFree(reviewed ?? task);
     const decision = await this.decideFor(task, { exclude, authorFamily, sensitive });
+    // Se relee justo antes de escribir: el almacén no tiene escrituras condicionales y un
+    // cancel o un claim concurrente no debe deshacerse (la ventana queda en milisegundos).
+    const fresh = await this.store.getTask(task.id);
+    if (!fresh || fresh.status === "cancelled" || fresh.status === "integrated" || fresh.status === "claimed") {
+      return { action: "park", resumeAt: null, reason: `tarea ${fresh?.status ?? "desaparecida"}; no se reasigna`, skipped: [] };
+    }
     await this.clearInbox(task);
     if (decision.action === "assign") {
       const updated = await this.store.updateTask(task.id, {
@@ -803,6 +844,15 @@ export class Orchestrator {
     }
     if (!options.force && task.assignedRuntime && task.assignedRuntime !== runtime) {
       throw new Error(`La tarea está asignada a ${task.assignedRuntime}; usa --force para tomarla desde ${runtime}.`);
+    }
+    if (!options.force && task.status === "queued" && task.role === "review" && task.authorRuntime && !this.runtimeSettings().sameFamily.allowed) {
+      // Asignada antes de la regla (o con otra configuración): se revalida al reclamar.
+      const author = targetFamily({ runtime: task.authorRuntime, model: task.authorModel });
+      const reviewer = targetFamily({ runtime, model: task.assignedRuntime === runtime ? task.assignedModel : null });
+      if (author !== "other" && reviewer === author) {
+        const decision = await this.route(task.id);
+        throw new Error(`Revisión de la misma familia que el autor (${author}); se reasignó: ${decision.action === "assign" ? formatTarget(decision.target) : decision.reason}`);
+      }
     }
     if (!(await this.depsReady(task))) throw new Error("Dependencias sin integrar.");
     const worktree = this.worktreeFor(task, runtime);
@@ -1140,12 +1190,37 @@ export class Orchestrator {
       } else {
         await this.store.releaseClaim(parent.id, "cambios solicitados");
       }
-      await this.store.updateTask(parent.id, { status: "queued" });
-      await this.cancelPendingReviews(parent.id, "la tarea volvió a trabajo (cambios solicitados)");
-      await this.route(parent.id);
+      const rounds = await this.reviewRoundsSinceReset(parent.id);
+      const max = maxReviewRounds(this.config, this.env);
+      if (rounds >= max) {
+        // Sin tope, autor y revisor podían ir y venir sin fin (G1: 43 rondas el 09-12).
+        // Bloqueada no se reintenta sola: el servicio avisa al dueño, que decide.
+        const reason = `${rounds} rondas seguidas de revisión con cambios solicitados (tope ${max}): decide el dueño u orquestador; \`factory reroute ${shortId(parent.id)}\` abre otras ${max}`;
+        // Primero el bloqueo, que es lo que ve el dueño. Si fallara después el evento que
+        // reinicia el contador, la siguiente negativa tras un reroute vuelve a bloquear:
+        // conservador, nunca un bucle ni una tarea sin revisión ni aviso.
+        await this.clearInbox(parent);
+        await this.store.updateTask(parent.id, { status: "blocked", assignedRuntime: null, assignedModel: null, resumeAt: null, parkedReason: reason });
+        await this.store.addEvent({ taskId: parent.id, runtime: null, kind: "review_rounds_exhausted", detail: { rounds, max, review_task: task.id } });
+        await this.cancelPendingReviews(parent.id, "tarea bloqueada por tope de rondas de revisión");
+      } else {
+        await this.store.updateTask(parent.id, { status: "queued" });
+        await this.cancelPendingReviews(parent.id, "la tarea volvió a trabajo (cambios solicitados)");
+        await this.route(parent.id);
+      }
       updatedParent = (await this.store.getTask(parent.id))!;
     }
     return { parent: updatedParent, reviewerFamily, independence };
+  }
+
+  /** «Cambios solicitados» seguidos: una aprobación o un bloqueo por tope reinician la cuenta. */
+  private async reviewRoundsSinceReset(taskId: string): Promise<number> {
+    let rounds = 0;
+    for (const event of await this.store.listEvents(taskId)) {
+      if (event.kind === "review_rounds_exhausted") rounds = 0;
+      else if (event.kind === "review") rounds = event.detail.verdict === "changes_requested" ? rounds + 1 : 0;
+    }
+    return rounds;
   }
 
   /**
@@ -1250,6 +1325,9 @@ export class Orchestrator {
   async reroute(taskIdOrPrefix: string, reason: string, options: { excludeCurrent?: boolean; countAttempt?: boolean } = {}): Promise<Decision> {
     const taskId = await this.store.resolveTaskId(this.projectPath, taskIdOrPrefix);
     const task = (await this.store.getTask(taskId))!;
+    if (task.status === "cancelled" || task.status === "integrated") {
+      throw new Error(`La tarea ${shortId(task.id)} está ${task.status === "cancelled" ? "cancelada" : "integrada"}; no se reasigna.`);
+    }
     const claim = await this.store.activeClaim(taskId);
     const from = claim?.runtime ?? task.assignedRuntime;
     if (claim) {
@@ -1272,6 +1350,7 @@ export class Orchestrator {
     await this.clearInbox(task);
     await this.store.updateTask(taskId, { status: "cancelled" });
     await this.store.addEvent({ taskId, runtime: null, kind: "cancelled", detail: { reason } });
+    if (task.role !== "review") await this.cancelPendingReviews(taskId, `tarea cancelada: ${reason}`);
   }
 
   // -------------------------------------------------------------------------

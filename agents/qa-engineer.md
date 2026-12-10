@@ -1,7 +1,7 @@
 ---
 description: QA adversarial de solo lectura. Verifica criterios de aceptación, propone tests de borde, entradas inválidas, concurrencia y errores.
 mode: subagent
-model: opencode-go/minimax-m3
+model: opencode/deepseek-v4.1-flash-free
 color: "#d19a3d"
 permissions:
   - action: "*"

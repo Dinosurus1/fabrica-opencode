@@ -26,11 +26,14 @@ La fábrica funciona con cualquier combinación de Claude Code, Codex y OpenCode
 | Runtimes | `"runtimes": ["codex"]` | `FACTORY_RUNTIMES=codex` |
 | Auditor preferido | `"auditor": ["opencode:free:*", "codex"]` | `FACTORY_AUDITOR=opencode:free` |
 | Auditoría de la misma familia | `"allowSameFamilyAudit": true` | `FACTORY_ALLOW_SAME_FAMILY_AUDIT=1` |
+| Tope de rondas de revisión con cambios | `"maxReviewRounds": 3` | `FACTORY_MAX_REVIEW_ROUNDS=3` |
 | Cadena propia por rol | `"roles": { "impl_hard": ["codex:gpt-6.1-sol"] }` | — |
 
 - **Un solo runtime** (p. ej., solo Codex): todos los roles van a ese CLI con su modelo por defecto y su propia auditoría se acepta, marcada como `independence=broken`. Ejecuta en una sesión nueva, pero es de la misma familia: si puedes, elige un auditor de otra familia.
 - **Auditor**: `codex`, `claude-code:opus`, `opencode:free:*` (los modelos gratuitos de OpenCode), `opencode:<proveedor/modelo>`… Va primero en la cadena de revisión. Si no está disponible por cupo o por privacidad, la revisión sigue con la cadena normal. Las tareas sensibles (auth, pagos, secretos, `noTocar`) nunca van a modelos gratuitos, porque esos proveedores entrenan con los datos.
 - **Dos runtimes**: los roles conservan la matriz. Si la cadena de un rol no nombra ningún runtime habilitado, se usa el modelo por defecto de los habilitados.
+- **Sin otra familia disponible** (cupo agotado, saldo, horario): la revisión **no** pasa a la familia del autor. Queda aparcada hasta que vuelva otra familia, o bloqueada si no hay hora de vuelta. Solo `allowSameFamilyAudit` (o un único runtime habilitado) permite la autorrevisión. Una autorrevisión que pide cambios no converge: el 09-12, DeepSeek se revisó a sí mismo 31 rondas seguidas hasta agotar el saldo.
+- **Tope de rondas**: tras `maxReviewRounds` (3 por defecto) revisiones seguidas con cambios solicitados, la tarea pasa a `blocked` y el servicio te avisa. Lee las notas en el HANDOFF de la rama y decide: `factory reroute <id>` abre otra tanda de rondas (ajusta antes la descripción o el alcance si hace falta), o `factory cancel <id>`.
 
 ## 1. Encolar trabajo (orquestador)
 

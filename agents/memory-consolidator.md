@@ -1,7 +1,7 @@
 ---
 description: Consolidador de memoria de solo lectura. Recibe un grupo de memorias y devuelve únicamente el JSON de consolidación; no edita, no borra y no ejecuta cambios.
 mode: subagent
-model: opencode-go/glm-5.3-flash
+model: opencode/deepseek-v4.1-flash-free
 color: "#a78bfa"
 steps: 12
 permissions:

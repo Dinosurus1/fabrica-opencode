@@ -1,7 +1,7 @@
 ---
 description: Investiga información que cambia fuera de la documentación oficial (versiones recientes, releases, errores raros, noticias, comparaciones). No lo uses para sintaxis, configuración, migraciones ni uso de librerías; para eso está Context7.
 mode: subagent
-model: opencode-go/deepseek-v4.1-flash
+model: opencode/deepseek-v4.1-flash-free
 permissions:
   - action: "*"
     resource: "*"

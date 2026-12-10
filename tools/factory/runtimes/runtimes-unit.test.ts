@@ -226,18 +226,24 @@ test("escalera de degradado respeta la dificultad", () => {
   assert.equal(degradeModel({ runtime: "opencode", model: "opencode-go/glm-5.3-flash" }, "easy"), null);
 });
 
-test("revisión evita la familia del autor y marca independencia rota si no queda otra", () => {
+test("revisión evita la familia del autor; si no queda otra espera, salvo que se permita la misma familia", () => {
   const task = { role: "review" as const, difficulty: "medium" as const, runtimePreference: [] };
   const ok = decide({ task, freeModels: [], states: states([]), now: NOW, authorFamily: "gpt" });
   assert.equal(ok.action === "assign" && ok.target.runtime, "claude-code");
   assert.equal(ok.action === "assign" && ok.independence, "ok");
-  const broken = decide({
+  const onlySame = {
     task: { ...task, runtimePreference: ["codex:gpt-6.1-sol", "claude-code:opus"] },
     freeModels: [],
     states: states([cooling("claude-code")]),
     now: NOW,
-    authorFamily: "gpt",
-  });
+    authorFamily: "gpt" as const,
+  };
+  // Por defecto espera a que vuelva la otra familia (autorrevisión en bucle, 09-12).
+  const waits = decide(onlySame);
+  assert.equal(waits.action, "park");
+  assert.ok(waits.action === "park" && waits.resumeAt, "espera hasta que Claude salga de cooling_down");
+  assert.match(waits.action === "park" ? waits.reason : "", /^Ninguna alternativa adecuada: solo queda codex:gpt-6\.1-sol, de la familia del autor/);
+  const broken = decide({ ...onlySame, allowSameFamily: true });
   assert.equal(broken.action === "assign" && broken.independence, "broken");
 });
 
@@ -486,12 +492,15 @@ test("trabajo difícil de implementación, arquitectura o revisión nunca baja a
   }
 });
 
-test("revisión filtra la familia DeepSeek y marca broken solo cuando no queda otra familia", () => {
+test("revisión filtra la familia DeepSeek y solo marca broken si se permite la misma familia", () => {
   const task = { role: "review" as const, difficulty: "medium" as const, runtimePreference: [...DEEPSEEK_ONLY, "opencode:opencode-go/glm-5.3-flash"] };
   const ok = decide({ task, freeModels: [], states: states([]), now: NOW, authorFamily: "deepseek" });
   assert.equal(ok.action === "assign" && ok.target.model, "opencode-go/glm-5.3-flash");
   assert.equal(ok.action === "assign" && ok.independence, "ok");
-  const broken = decide({ task: { ...task, runtimePreference: DEEPSEEK_ONLY }, freeModels: [], states: states([]), now: NOW, authorFamily: "deepseek" });
+  const blocked = decide({ task: { ...task, runtimePreference: DEEPSEEK_ONLY }, freeModels: [], states: states([]), now: NOW, authorFamily: "deepseek" });
+  assert.equal(blocked.action === "park" && blocked.resumeAt, null, "sin otra familia ni hora de vuelta: requiere al dueño");
+  assert.match(blocked.action === "park" ? blocked.reason : "", /allowSameFamilyAudit/);
+  const broken = decide({ task: { ...task, runtimePreference: DEEPSEEK_ONLY }, freeModels: [], states: states([]), now: NOW, authorFamily: "deepseek", allowSameFamily: true });
   assert.equal(broken.action === "assign" && broken.independence, "broken");
   const peak = decide({ task: { ...task, runtimePreference: DEEPSEEK_ONLY }, freeModels: [], states: states([]), now: PEAK, authorFamily: "deepseek" });
   assert.equal(peak.action, "park");

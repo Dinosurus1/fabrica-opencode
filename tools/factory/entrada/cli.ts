@@ -34,6 +34,7 @@ import {
   lanzamiento,
   leerUsoAntigravity,
   modeloOpencode,
+  modeloRespaldoAntigravity,
   ordenAgentes,
   proyectoAntigravity,
   vetoHeadless,
@@ -74,7 +75,18 @@ import {
   rechazar,
 } from "./skills.js";
 import { deDueno, duenoFile, guardarDueno, nombreDueno } from "./dueno.js";
-import { anotarRelevo, descendientes, encabezadoRelevo, excluirTrasLimite, MAX_RELEVOS, vigilarLimite, type LimiteDetectado } from "./relevo.js";
+import {
+  anotarRelevo,
+  descendientes,
+  encabezadoRelevo,
+  excluirTrasLimite,
+  MAX_RELEVOS,
+  opcionesRelevo,
+  respuestaRelevo,
+  vigilarLimite,
+  type LimiteDetectado,
+  type OpcionRelevo,
+} from "./relevo.js";
 
 export const COMANDOS_ENTRADA = ["fabrica", "proyectos", "registrar", "entrar", "chats", "skills", "prompt-gemini", "estado", "cerrar", "memoria", "agentes", "dueno"] as const;
 
@@ -112,8 +124,9 @@ export const HELP_ENTRADA = `Entrada (sin base de datos):
   (entrar --swarm | --boost: modos multiagente de Gemini. swarm = trabajo largo pero no complejo;
    boost = tarea compleja pero no tan larga. Experimentales y gastan mucho cupo.
    Al salir del agente, la entrada pregunta si hacer el cierre; --sin-cierre lo evita.
-   Si el agente se queda sin cupo, la entrada lo cierra y abre al siguiente con un prompt de
-   relevo en la misma terminal; FACTORY_RELEVO=0 lo desactiva.)
+   Si el agente se queda sin cupo, la entrada lo cierra y te pregunta con qué agente sigues
+   (Enter = el recomendado) para abrirlo con un prompt de relevo en la misma terminal.
+   FACTORY_RELEVO_ESPERA_S=<n> elige el recomendado si no contestas; FACTORY_RELEVO=0 lo desactiva.)
   (proyecto = slug, nombre o ruta; registro en ~/.local/share/factory/proyectos)
 `;
 
@@ -194,10 +207,11 @@ async function contrato(proyecto: Proyecto, env: NodeJS.ProcessEnv, dir: string 
   }
 }
 
-function lineaCuota(cuota: CuotaAntigravity[]): string {
+export function lineaCuota(cuota: CuotaAntigravity[]): string {
   if (cuota.length === 0) return "Gemini: sin datos de cupo (agy no instalado o sin sesión).";
-  const g = cuota.filter((c) => /gemini/i.test(c.grupo)).map((c) => `${c.ventana.replace(/ Limit Remaining/, "")} ${c.restante}%`);
-  const o = cuota.filter((c) => /claude|gpt/i.test(c.grupo)).map((c) => `${c.ventana.replace(/ Limit Remaining/, "")} ${c.restante}%`);
+  const pct = (c: CuotaAntigravity) => `${c.ventana.replace(/ Limit Remaining/, "")} ${Number.isFinite(c.restante) ? `${c.restante}%` : "?"}`;
+  const g = cuota.filter((c) => /gemini/i.test(c.grupo)).map(pct);
+  const o = cuota.filter((c) => /claude|gpt/i.test(c.grupo)).map(pct);
   return `Antigravity — Gemini: ${g.join(" · ") || "?"} | Claude/GPT: ${o.join(" · ") || "?"}`;
 }
 
@@ -316,20 +330,58 @@ async function terminarArbol(pids: number[]): Promise<void> {
   senal("SIGKILL");
 }
 
-/** Cuenta atrás cancelable: Enter sigue ya, «n» cancela; sin terminal, sigue. */
-async function cuentaAtras(texto: string, segundos: number): Promise<boolean> {
-  if (!process.stdin.isTTY) return true;
-  const rl = createInterface({ input: process.stdin, output: process.stdout });
+export interface TerminalRelevo {
+  input: NodeJS.ReadableStream;
+  output: NodeJS.WritableStream;
+  tty: boolean;
+}
+
+/**
+ * Menú del relevo: el dueño elige a quién pasa el testigo. Enter = la
+ * recomendada (la primera); «n», Ctrl+C o Ctrl+D cancelan. Espera sin límite
+ * salvo FACTORY_RELEVO_ESPERA_S=<n>, que sigue con la recomendada si nadie
+ * contesta. Sin terminal no hay a quién preguntar: solo sigue (con la
+ * recomendada) si FACTORY_RELEVO_ESPERA_S está definido; si no, cancela.
+ */
+export async function elegirRelevo(
+  opciones: OpcionRelevo[],
+  env: NodeJS.ProcessEnv,
+  term: TerminalRelevo = { input: process.stdin, output: process.stdout, tty: Boolean(process.stdin.isTTY) },
+): Promise<OpcionRelevo | null> {
+  console.error("¿Con quién sigues?");
+  for (const [i, o] of opciones.entries()) console.error(`  ${i + 1}) ${o.etiqueta}${i === 0 ? "  (recomendado)" : ""}`);
+  // Como mucho un día: un plazo enorme (o Infinity) desborda setTimeout y vence al instante.
+  const segundos = Number(env.FACTORY_RELEVO_ESPERA_S) > 0 ? Math.min(Number(env.FACTORY_RELEVO_ESPERA_S), 86_400) : 0;
+  if (!term.tty) return segundos > 0 ? opciones[0]! : null;
+  const rl = createInterface({ input: term.input, output: term.output, terminal: true });
+  // Ctrl+C (en modo terminal llega como evento, no como señal) y Ctrl+D cierran = cancelar.
+  rl.on("SIGINT", () => rl.close());
+  const cerrado = new Promise<never>((_, fallar) => rl.once("close", () => fallar(new Error("menú cerrado"))));
+  cerrado.catch(() => undefined);
   const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), segundos * 1_000);
+  let vencido = false;
+  const timer =
+    segundos > 0
+      ? setTimeout(() => {
+          vencido = true;
+          ac.abort();
+        }, segundos * 1_000)
+      : null;
+  const espera = segundos > 0 ? ` · en ${segundos} s sigue con 1` : "";
   try {
-    const r = await rl.question(`${texto}: `, { signal: ac.signal });
-    return !/^n/i.test(r.trim());
+    for (;;) {
+      const texto = await Promise.race([rl.question(`Número · Enter = 1 · n = cancelar${espera}: `, { signal: ac.signal }), cerrado]);
+      const r = respuestaRelevo(texto, opciones.length);
+      if (r === null) return null;
+      if (r !== "invalida") return opciones[r]!;
+      console.error(`Elige un número del 1 al ${opciones.length}, Enter o n.`);
+    }
   } catch {
-    process.stdout.write("\n");
-    return true;
+    term.output.write("\n");
+    // Solo el tiempo vencido elige por el dueño; cerrar el menú es cancelar.
+    return vencido ? opciones[0]! : null;
   } finally {
-    clearTimeout(timer);
+    if (timer) clearTimeout(timer);
     rl.close();
   }
 }
@@ -350,13 +402,23 @@ interface EntrarOpts {
   excluir?: AgenteId[];
   /** Relevos ya hechos en esta entrada (tope MAX_RELEVOS). */
   relevos?: number;
+  /** El modelo de respaldo de Antigravity ya se agotó en esta cadena. */
+  respaldoAgotado?: boolean;
+}
+
+/** Agentes vetados para un proyecto: un proyecto cliente nunca va a OpenCode. */
+export function vetadosPara(proyecto: Pick<Proyecto, "cliente">): AgenteId[] {
+  return proyecto.cliente ? ["opencode"] : [];
 }
 
 export async function entrar(proyecto: Proyecto, opts: EntrarOpts, env: NodeJS.ProcessEnv, cuota: CuotaAntigravity[]): Promise<number> {
   let agente = opts.agente;
   let modelo = opts.modelo ?? null;
+  if (agente && vetadosPara(proyecto).includes(agente)) {
+    throw new Error(`${AGENTES[agente].nombre} no se usa en proyectos de cliente: entra con Claude Code o Codex.`);
+  }
   if (!agente) {
-    const eleccion = elegirAgente(cuota, env);
+    const eleccion = elegirAgente(cuota, env, vetadosPara(proyecto));
     if (!eleccion) throw new Error("No hay ningún agente instalado con cupo.");
     agente = eleccion.agente;
     modelo ??= eleccion.modelo;
@@ -397,26 +459,29 @@ export async function entrar(proyecto: Proyecto, opts: EntrarOpts, env: NodeJS.P
   const { code, limite } = await lanzarVigilado(l.argv, l.cwd, agente, modelo, env);
   if (limite) {
     // Sin cupo no hay cierre posible con este agente: se pasa el testigo.
-    const excluir = excluirTrasLimite(limite, modelo, proyecto.cliente, opts.excluir ?? []);
-    const cuotaNueva = agente === "antigravity" || !excluir.includes("antigravity") ? await leerUsoAntigravity(env).catch(() => cuota) : cuota;
+    const excluir = excluirTrasLimite(limite, proyecto.cliente, opts.excluir ?? []);
+    const respaldoAgotado = (opts.respaldoAgotado ?? false) || (agente === "antigravity" && modelo === modeloRespaldoAntigravity(env));
+    // Cupo fresco: decide si Gemini o el respaldo de Antigravity siguen siendo opción.
+    const cuotaNueva = await leerUsoAntigravity(env).catch(() => [] as CuotaAntigravity[]);
     const cadena = (opts.relevos ?? 0) + 1;
-    const siguiente = cadena > MAX_RELEVOS ? null : elegirAgente(cuotaNueva, env, excluir);
+    const opciones = cadena > MAX_RELEVOS ? [] : opcionesRelevo(limite, modelo, cuotaNueva, excluir, env, respaldoAgotado);
     console.error(`\n⚠ ${AGENTES[agente].nombre} sin cupo: ${limite.mensaje}`);
-    if (!siguiente) {
+    if (opciones.length === 0) {
       anotarRelevo({ proyecto: proyecto.ruta, de: limite, a: null, modelo: null }, env);
       avisar("Fábrica · sin relevo", "Ningún otro agente tiene cupo. La sesión quedó guardada.");
       console.error("Ningún otro agente instalado y activo tiene cupo. La sesión quedó guardada: retómala con «continuar» cuando se renueve.");
       return code;
     }
-    const nombre = `${AGENTES[siguiente.agente].nombre}${siguiente.modelo ? ` (${siguiente.modelo})` : ""}`;
-    if (!(await cuentaAtras(`Relevo a ${nombre} en 10 s · Enter = ahora · n = cancelar`, 10))) {
+    avisar("Fábrica · relevo", `${AGENTES[agente].nombre} sin cupo: elige en la terminal con quién sigues.`);
+    const siguiente = await elegirRelevo(opciones, env);
+    if (!siguiente) {
       console.error("Relevo cancelado. La sesión quedó guardada.");
       return code;
     }
     anotarRelevo({ proyecto: proyecto.ruta, de: limite, a: siguiente.agente, modelo: siguiente.modelo }, env);
     return entrar(
       proyecto,
-      { ...opts, agente: siguiente.agente, modelo: siguiente.modelo, modo: "nuevo", chat: null, modoGemini: null, relevoDe: limite, excluir, relevos: cadena },
+      { ...opts, agente: siguiente.agente, modelo: siguiente.modelo, modo: "nuevo", chat: null, modoGemini: null, relevoDe: limite, excluir, relevos: cadena, respaldoAgotado },
       env,
       cuotaNueva,
     );
@@ -466,6 +531,9 @@ export async function cerrar(
   dryRun = false,
   modelo: string | null = null,
 ): Promise<ResultadoCierre | null> {
+  if (proyecto && vetadosPara(proyecto).includes(agente)) {
+    throw new Error(`${AGENTES[agente].nombre} no se usa en proyectos de cliente: el cierre no puede reanudar sus sesiones.`);
+  }
   if (agente === "opencode" && /deepseek/i.test(modeloOpencode(env)) && isPeak(new Date())) {
     throw new Error("DeepSeek está en hora punta: haz el cierre de OpenCode en horas valle.");
   }
@@ -532,7 +600,7 @@ async function cmdMemoria(a: Args, env: NodeJS.ProcessEnv): Promise<number> {
       if (!ids.length) throw new Error(`Uso: factory memoria ${sub} <id[,id]>`);
       for (const id of ids) {
         if (sub === "aprobar") console.log(`aprobado ${id}: ${(await aprobarPendiente(id, env)).detalle}`);
-        else console.log(`rechazado ${rechazarPendiente(id, env).id} (archivado)`);
+        else console.log(`rechazado ${(await rechazarPendiente(id, env)).id} (archivado)`);
       }
       return 0;
     }
@@ -690,7 +758,7 @@ async function menu(env: NodeJS.ProcessEnv, contracts: string | null): Promise<n
     const geminiDisponible = agenteInstalado("antigravity", env) && agenteActivo("antigravity", env);
     for (;;) {
       console.log(`\n${await estado(proyecto, env, cuota)}`);
-      const recomendado = elegirAgente(cuota, env);
+      const recomendado = elegirAgente(cuota, env, vetadosPara(proyecto));
       const accion = await elegir("¿Qué hacemos?", [
         [`Entrar con ${recomendado ? recomendado.motivo : "el agente recomendado"} (chat nuevo con relevo)`, "auto"],
         ["Continuar el último chat de un agente", "continuar"],
@@ -732,13 +800,18 @@ async function menu(env: NodeJS.ProcessEnv, contracts: string | null): Promise<n
         return entrar(proyecto, { modo: "nuevo" }, env, cuota);
       }
       if (accion === "continuar" || accion === "otro") {
-        const ag = await elegir("Agente", ordenAgentes(env).filter((x) => agenteInstalado(x, env)).map((x) => [AGENTES[x].nombre, x] as [string, AgenteId]));
+        const ag = await elegir(
+          "Agente",
+          ordenAgentes(env)
+            .filter((x) => agenteInstalado(x, env) && !vetadosPara(proyecto).includes(x))
+            .map((x) => [AGENTES[x].nombre, x] as [string, AgenteId]),
+        );
         if (!ag) continue;
         rl.close();
         return entrar(proyecto, { agente: ag, modo: accion === "continuar" ? "continuar" : "nuevo" }, env, cuota);
       }
       if (accion === "chat") {
-        const chats = (await chatsDelProyecto(proyecto, env)).slice(0, 20);
+        const chats = (await chatsDelProyecto(proyecto, env)).filter((x) => !vetadosPara(proyecto).includes(x.agente)).slice(0, 20);
         const c = await elegir("Chats", chats.map((x) => [`${fecha(x.actualizado)}  ${x.agente.padEnd(11)} ${x.titulo.slice(0, 58)}${MARCA[x.coincidencia]}`, x] as [string, Chat]));
         if (!c) continue;
         rl.close();
@@ -858,7 +931,7 @@ async function revisarPendientes(pedir: (q: string) => Promise<string>, env: Nod
     const r = await pedir(`${formatPendiente(p)}\n  ¿(a)probar / (r)echazar / (d)espués? `);
     try {
       if (/^a/i.test(r)) console.log(`  ✓ ${(await aprobarPendiente(p.id, env)).detalle}`);
-      else if (/^r/i.test(r)) console.log(`  ✗ archivado ${rechazarPendiente(p.id, env).id}`);
+      else if (/^r/i.test(r)) console.log(`  ✗ archivado ${(await rechazarPendiente(p.id, env)).id}`);
     } catch (error) {
       console.log(`  No se pudo: ${error instanceof Error ? error.message : String(error)}`);
     }

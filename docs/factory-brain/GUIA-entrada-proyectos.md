@@ -129,17 +129,27 @@ Al detectarlo:
 
 1. Avisa en el escritorio y cierra la sesión agotada (queda guardada: se puede
    retomar con «continuar» cuando se renueve).
-2. Elige al siguiente agente activo con cupo, en el orden de `factory agentes`
-   (Antigravity con Gemini agotado pasa antes a su modelo de respaldo; un
-   proyecto cliente nunca va a OpenCode).
-3. Tras una cuenta atrás de 10 s (Enter = ahora, `n` = cancelar), lo abre en la
-   misma terminal con un prompt de relevo: quién se quedó sin cupo, cuándo se
-   renueva y dónde está su transcript, para seguir con el siguiente paso sin
-   repetir trabajo.
+2. Te pregunta con qué agente sigues. Muestra las CLI activas e instaladas, en
+   el orden de `factory agentes`, sin el agente agotado (un proyecto cliente
+   nunca va a OpenCode):
+   - Gemini solo aparece si `agy usage` confirma cupo en todas sus ventanas
+     (sin datos o con una ventana ilegible, no).
+   - Con Gemini sin cupo, el modelo de respaldo de Antigravity (cupo
+     Claude/GPT aparte) sale como **última** opción, si su cupo está confirmado
+     y no se agotó antes en la misma cadena. Ya no se elige solo.
+3. Enter = la recomendada (la primera), un número = otra, `n`, Ctrl+C o Ctrl+D =
+   cancelar (la sesión queda guardada). Espera tu respuesta; con
+   `FACTORY_RELEVO_ESPERA_S=<n>` sigue con la recomendada si no contestas en
+   `n` segundos (como mucho un día). Sin terminal no hay a quién preguntar: solo
+   sigue con la recomendada si `FACTORY_RELEVO_ESPERA_S` está definido.
+4. Abre al elegido en la misma terminal con un prompt de relevo: quién se quedó
+   sin cupo, cuándo se renueva y dónde está su transcript, para seguir con el
+   siguiente paso sin repetir trabajo. Como mucho 4 relevos encadenados.
 
 Cada relevo queda en `~/.local/share/factory/relevos.jsonl` (sin contenido de
 la sesión). `FACTORY_RELEVO=0` lo desactiva. OpenCode no se vigila: DeepSeek se
-paga por uso y los modelos gratuitos no tienen cupo que agotar.
+paga por uso y los modelos gratuitos no tienen cupo que agotar. Al salir de un
+agente, el lanzador «Fabrica» vuelve al menú de la fábrica.
 
 ## Modos multiagente de Gemini
 

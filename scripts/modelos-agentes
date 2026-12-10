@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Modelo fijado de los agentes de OpenCode (agents/*.md), según lo que haya disponible.
+#   scripts/modelos-agentes            muestra el modelo de cada agente
+#   scripts/modelos-agentes gratis     modelos gratuitos de OpenCode (sin suscripción)
+#   scripts/modelos-agentes local      Ollama local (lee las skills como cualquier modelo de OpenCode)
+#   scripts/modelos-agentes go         OpenCode Go (suscripción de pago; antes: `opencode auth login`)
+# Un agente con un modelo que el catálogo no tiene hace fallar la sesión con
+# «Model unavailable» (09-12: Go sin pagar). Comprueba con `opencode models`.
+# Variables: FACTORY_MODELO_GRATIS y FACTORY_MODELO_LOCAL cambian el modelo de cada modo.
+set -euo pipefail
+root="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+gratis="${FACTORY_MODELO_GRATIS:-opencode/deepseek-v4.1-flash-free}"
+local_="${FACTORY_MODELO_LOCAL:-ollama/qwen4:35b-a3b-q4_K_M}"
+declare -A GO=(
+  [architect]=opencode-go/glm-5.3
+  [code-reviewer]=opencode-go/claude-haiku-5-5
+  [devops-engineer]=opencode-go/glm-5.3
+  [factory]=opencode-go/deepseek-v4.1-flash
+  [helper]=opencode-go/glm-5.3-flash
+  [implementer]=opencode-go/glm-5.3-flash
+  [memory-consolidator]=opencode-go/glm-5.3-flash
+  [plan-reviewer]=opencode-go/claude-haiku-5-5
+  [product-analyst]=opencode-go/glm-5.3
+  [qa-engineer]=opencode-go/minimax-m3
+  [researcher]=opencode-go/deepseek-v4.1-flash
+  [security-reviewer]=opencode-go/glm-5.3-flash
+  [tech-writer]=opencode-go/glm-5.3-flash
+)
+modo="${1:-}"
+case "$modo" in
+  "") for f in "$root"/agents/*.md; do printf '%-20s %s\n' "$(basename "$f" .md)" "$(sed -n 's/^model: //p' "$f" | head -1)"; done; exit 0 ;;
+  gratis|local|go) ;;
+  *) echo "Uso: $0 [gratis|local|go]" >&2; exit 2 ;;
+esac
+for f in "$root"/agents/*.md; do
+  agente="$(basename "$f" .md)"
+  grep -q '^model: ' "$f" || continue
+  case "$modo" in
+    gratis) modelo="$gratis" ;;
+    local) modelo="$local_" ;;
+    go) modelo="${GO[$agente]:-}"; [[ -n "$modelo" ]] || { echo "sin modelo Go para $agente; se deja igual" >&2; continue; } ;;
+  esac
+  sed -i "0,/^model: .*/s||model: ${modelo//|/\\|}|" "$f"
+  printf '%-20s %s\n' "$agente" "$modelo"
+done
+echo "Reinicia OpenCode (y la consola) para que tome el cambio." >&2

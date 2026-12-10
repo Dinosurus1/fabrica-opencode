@@ -1,7 +1,7 @@
 ---
 description: Revisor de código de solo lectura. Compara el diff con los criterios de aceptación, mantenibilidad, diseño, errores y convenciones.
 mode: subagent
-model: opencode-go/claude-haiku-5-5
+model: opencode/deepseek-v4.1-flash-free
 color: "#8b7cf6"
 permissions:
   - action: "*"

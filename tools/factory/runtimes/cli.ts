@@ -33,8 +33,10 @@ import {
   installService,
   lockRuntimePg,
   queueMetrics,
+  readServiceEnvVar,
   runtimeEnv,
   runtimeGuards,
+  serviceEnvFile,
   serviceReport,
   subscribePg,
 } from "./service-cli.js";
@@ -178,9 +180,17 @@ function factoryRoot(): string {
   throw new Error("No se encontró plugins/factory/migrations desde la CLI.");
 }
 
-/** Contratos de proyectos que no tienen `.factory/config.json` propio. */
-function contractsDir(): string {
-  return process.env.FACTORY_CONTRACTS_DIR ? resolve(process.env.FACTORY_CONTRACTS_DIR) : join(factoryRoot(), "projects");
+/**
+ * Contratos de proyectos que no tienen `.factory/config.json` propio.
+ * Orden: `FACTORY_CONTRACTS_DIR` del entorno > la del archivo de entorno del
+ * servicio (`~/.config/factory/servicio.env`) > `<raíz>/projects`.
+ */
+export function contractsDir(env: NodeJS.ProcessEnv = process.env): string {
+  const explicit = env.FACTORY_CONTRACTS_DIR;
+  if (explicit) return resolve(explicit);
+  const fromService = readServiceEnvVar("FACTORY_CONTRACTS_DIR", serviceEnvFile(env));
+  if (fromService) return resolve(fromService);
+  return join(factoryRoot(), "projects");
 }
 
 export function assertSafeDatabaseUrl(url: string | undefined, env: NodeJS.ProcessEnv): string {

@@ -1,7 +1,7 @@
 ---
 description: Implementa una tarea pequeña y aislada en su worktree. No ejecuta shell, no commitea fuera de su rama y no revisa su propio trabajo.
 mode: subagent
-model: opencode-go/glm-5.3-flash
+model: opencode/deepseek-v4.1-flash-free
 color: "#34d399"
 steps: 24
 permissions:

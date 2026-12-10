@@ -1,7 +1,7 @@
 ---
 description: Redactor técnico. Documenta el comportamiento real, runbooks, guías y changelog. No cambia especificaciones ni inventa funciones.
 mode: subagent
-model: opencode-go/glm-5.3-flash
+model: opencode/deepseek-v4.1-flash-free
 color: "#fbbf24"
 steps: 20
 permissions:

@@ -16,7 +16,7 @@ import { type ClaimInput, createPgRtStore, type NewRtTask, type PgPoolLike } fro
 const url = process.env.FACTORY_TEST_DATABASE_URL;
 const skip = !url ? "FACTORY_TEST_DATABASE_URL no definida" : /\/opencode_memory(\?|$)/.test(url) ? "se rechaza la base de producción" : false;
 
-const queueMigrations = ["015_queue_service.sql", "016_queue_notify_route.sql"];
+const queueMigrations = ["015_queue_service.sql", "016_queue_notify_route.sql", "017_grave_approvals.sql"];
 
 async function migrate(pool: Pool, file: string): Promise<void> {
   await pool.query(await readFile(`migrations/${file}`, "utf8"));
@@ -65,6 +65,74 @@ const taskInput: Omit<NewRtTask, "projectPath" | "title"> = {
   baseRef: "main",
 };
 
+test("PG: consumir aprobaciones conserva el orden SQL aunque Date trunque los microsegundos", async () => {
+  // PostgreSQL distingue .000001 de .000002; el driver entrega el mismo Date.
+  const ids = [
+    "00000000-0000-0000-0000-000000000003",
+    "00000000-0000-0000-0000-000000000001",
+    "00000000-0000-0000-0000-000000000002",
+  ];
+  const rows = ids.map((id) => ({
+    id,
+    task_id: "00000000-0000-0000-0000-000000000010",
+    project_path: "/proyecto",
+    runtime: "codex",
+    category: "rm_non_temp",
+    action_summary: "Acción de prueba",
+    command_or_path: "src/prueba.ts",
+    fingerprint: id,
+    created_at: new Date("2026-12-09T00:00:00.000Z"),
+  }));
+  const pool: PgPoolLike = {
+    async query<T>(sql: string) {
+      const status = sql.includes("'consumed'") ? "consumed" : "approved";
+      return { rows: rows.map((row) => ({ ...row, status })) as T[] };
+    },
+    async connect() {
+      throw new Error("Esta operación no necesita una conexión dedicada");
+    },
+  };
+  const store = createPgRtStore(pool);
+  const listed = await store.listApprovals({ statuses: ["approved"] });
+  assert.deepEqual(listed.map((approval) => approval.id), ids);
+  assert.deepEqual(await store.consumeApprovals([...ids].reverse()),
+    listed.map((approval) => ({ ...approval, status: "consumed" })));
+});
+
+test("PG: listar y consumir aprobaciones ordenan por microsegundos y desempatan por UUID", { skip }, async () => {
+  await withQueueDb(async (pool) => {
+    const store = pgStore(pool);
+    const task = await store.insertTask({ ...taskInput, projectPath: "/proyecto", title: "Orden de aprobaciones" });
+    const fixtures = [
+      ["00000000-0000-0000-0000-000000000003", "2026-12-09T00:00:00.000001Z"],
+      ["00000000-0000-0000-0000-000000000001", "2026-12-09T00:00:00.000002Z"],
+      ["00000000-0000-0000-0000-000000000002", "2026-12-09T00:00:00.000002Z"],
+    ] as const;
+    // Insertar en otro orden asegura que también se comprueba el ORDER BY SQL.
+    for (const [id, createdAt] of [...fixtures].reverse()) {
+      const approval = await store.createApproval({
+        taskId: task.id,
+        projectPath: task.projectPath,
+        runtime: "codex",
+        category: "rm_non_temp",
+        actionSummary: "Acción de prueba",
+        commandOrPath: "src/prueba.ts",
+        fingerprint: id,
+      });
+      await pool.query("UPDATE factory_rt_approvals SET id = $2, created_at = $3 WHERE id = $1",
+        [approval.id, id, createdAt]);
+      await store.decideApproval(id, { status: "approved", decidedBy: "operador" });
+    }
+    const ids = fixtures.map(([id]) => id);
+    const listed = await store.listApprovals({ taskId: task.id, statuses: ["approved"] });
+    assert.deepEqual(listed.map((approval) => approval.id), ids);
+    assert.equal(new Set(listed.map((approval) => approval.createdAt.getTime())).size, 1);
+    assert.deepEqual(await store.consumeApprovals([...ids].reverse()),
+      listed.map((approval) => ({ ...approval, status: "consumed" })));
+    assert.deepEqual(await store.consumeApprovals(ids), []);
+  });
+});
+
 test("PG: dos procesos reclaman archivos solapados a la vez → uno gana, el otro se rechaza", { skip }, async () => {
   await withQueueDb(async (pool) => {
     const storeA = pgStore(pool);
@@ -94,14 +162,28 @@ test("PG: dos procesos reclaman archivos solapados a la vez → uno gana, el otr
   });
 });
 
-test("PG: las migraciones 015 y 016 se pueden aplicar dos veces y conservan los datos", { skip }, async () => {
+test("PG: las migraciones 015, 016 y 017 se pueden aplicar dos veces y conservan los datos", { skip }, async () => {
   await withQueueDb(async (pool) => {
     const store = pgStore(pool);
     const saved = await store.updateQueueProject("/proyecto", { paused: true, priority: 20 });
     for (const file of queueMigrations) await migrate(pool, file);
     const { rows } = await pool.query("SELECT value FROM factory_meta WHERE key = 'schema_version'");
-    assert.equal(rows[0]?.value, 16);
+    assert.equal(rows[0]?.value, 17);
     assert.deepEqual(await store.getQueueProject("/proyecto"), saved);
+    // La 017 tiene su propia función de trigger y no reescribe la compartida.
+    const { rows: funcs } = await pool.query<{ proname: string; prosrc: string }>(
+      `SELECT p.proname, p.prosrc
+       FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+       WHERE n.nspname = current_schema()
+         AND p.proname IN ('factory_rt_notify', 'factory_rt_notify_approval')`,
+    );
+    const shared = funcs.find((fn) => fn.proname === "factory_rt_notify");
+    const approval = funcs.find((fn) => fn.proname === "factory_rt_notify_approval");
+    assert.ok(shared, "falta la función compartida de la 016");
+    assert.ok(approval, "falta la función propia de la 017");
+    assert.doesNotMatch(shared.prosrc, /NEW\.task_id/);
+    assert.doesNotMatch(approval.prosrc, /resume_at/);
+    assert.match(approval.prosrc, /NEW\.task_id/);
   });
 });
 
@@ -237,5 +319,140 @@ test("PG: enrutar una tarea en cola avisa; sin cambio de estado, cuota ni runtim
         listener.release();
       }
     }
+  });
+});
+
+test("PG: las aprobaciones graves se guardan, deciden y consumen avisando por NOTIFY", { skip }, async () => {
+  await withQueueDb(async (pool) => {
+    const store = pgStore(pool);
+    const project = `/proyecto-${randomUUID()}`;
+    const otherProject = `/otro-${randomUUID()}`;
+    const task = await store.insertTask({ ...taskInput, projectPath: project, title: "Grave" });
+    const other = await store.insertTask({ ...taskInput, projectPath: otherProject, title: "Otra grave" });
+    const listener = await pool.connect();
+    const payloads: Array<Record<string, unknown>> = [];
+    let marked: () => void = () => {};
+    const done = new Promise<void>((resolve) => {
+      marked = resolve;
+    });
+    const onNotice = (notice: Notification) => {
+      if (notice.channel !== "factory_rt" || !notice.payload) return;
+      const payload = JSON.parse(notice.payload) as Record<string, unknown>;
+      if (payload.fin) marked();
+      else if (payload.table === "factory_rt_approvals") payloads.push(payload);
+    };
+    listener.on("notification", onNotice);
+    try {
+      await listener.query("LISTEN factory_rt");
+      const approval = await store.createApproval({
+        taskId: task.id,
+        projectPath: project,
+        runtime: "codex",
+        category: "rm_non_temp",
+        actionSummary: "Borrar un archivo del repo",
+        commandOrPath: "rm src/importante.ts",
+        fingerprint: "huella-pg-1",
+      });
+      const otherApproval = await store.createApproval({
+        taskId: other.id,
+        projectPath: otherProject,
+        runtime: "claude-code",
+        category: "git_destructive_or_remote",
+        actionSummary: "Empujar a remoto",
+        commandOrPath: "git push origin main",
+        fingerprint: "huella-pg-2",
+      });
+      assert.deepEqual(
+        [approval.status, approval.decidedBy, approval.decidedAt, approval.decisionNote],
+        ["pending", null, null, null],
+      );
+      assert.deepEqual(await store.listApprovals({ projectPath: project }), [approval]);
+      assert.deepEqual(await store.listApprovals({ taskId: other.id }), [otherApproval]);
+      assert.deepEqual(
+        (await store.listApprovals({ statuses: ["pending"] })).map((item) => item.id).sort(),
+        [approval.id, otherApproval.id].sort(),
+      );
+
+      const decided = await store.decideApproval(approval.id, {
+        status: "approved",
+        decidedBy: "owner",
+        decisionNote: "Solo esta vez",
+      });
+      assert.deepEqual(
+        [decided.status, decided.decidedBy, decided.decisionNote],
+        ["approved", "owner", "Solo esta vez"],
+      );
+      assert.ok(decided.decidedAt instanceof Date);
+      assert.deepEqual(await store.getApproval(approval.id), decided);
+      assert.deepEqual(await store.listApprovals({ statuses: ["approved"] }), [decided]);
+      await assert.rejects(store.decideApproval(randomUUID(), { status: "rejected" }), /Aprobación no encontrada/);
+
+      assert.deepEqual(await store.consumeApprovals([approval.id, otherApproval.id]), [
+        { ...decided, status: "consumed" },
+      ]);
+      assert.deepEqual(await store.consumeApprovals([approval.id]), []);
+      assert.equal((await store.getApproval(approval.id))?.status, "consumed");
+      assert.equal((await store.getApproval(otherApproval.id))?.status, "pending");
+
+      // Una aprobación consumida no revive y `consumed` solo lo pone consumeApprovals.
+      await assert.rejects(store.decideApproval(approval.id, { status: "approved" }), /ya decidida/);
+      await assert.rejects(store.decideApproval(approval.id, { status: "consumed" }), /consumeApprovals/);
+      await assert.rejects(store.decideApproval(otherApproval.id, { status: "consumed" }), /consumeApprovals/);
+      assert.equal((await store.getApproval(otherApproval.id))?.status, "pending");
+
+      // Los avisos llegan en orden de commit: este marca el final.
+      await pool.query("SELECT pg_notify('factory_rt', '{\"fin\":true}')");
+      await Promise.race([done, new Promise((_, reject) => setTimeout(() => reject(new Error("sin marca de fin")), 5_000))]);
+      assert.deepEqual(payloads, [
+        { table: "factory_rt_approvals", op: "INSERT", project, task: task.id, status: "pending" },
+        { table: "factory_rt_approvals", op: "INSERT", project: otherProject, task: other.id, status: "pending" },
+        { table: "factory_rt_approvals", op: "UPDATE", project, task: task.id, status: "approved" },
+        { table: "factory_rt_approvals", op: "UPDATE", project, task: task.id, status: "consumed" },
+      ]);
+
+      // Tampoco se puede reabrir una aprobación rechazada.
+      const rejected = await store.decideApproval(otherApproval.id, { status: "rejected", decidedBy: "owner" });
+      assert.equal(rejected.status, "rejected");
+      await assert.rejects(store.decideApproval(otherApproval.id, { status: "approved" }), /ya decidida/);
+    } finally {
+      listener.off("notification", onNotice);
+      try {
+        await listener.query("UNLISTEN factory_rt");
+      } finally {
+        listener.release();
+      }
+    }
+  });
+});
+
+test("PG: dos decisiones simultáneas de la misma aprobación: solo una gana", { skip }, async () => {
+  await withQueueDb(async (pool) => {
+    const storeA = pgStore(pool);
+    const storeB = pgStore(pool);
+    const task = await storeA.insertTask({ ...taskInput, projectPath: "/proyecto", title: "Carrera de decisión" });
+    const approval = await storeA.createApproval({
+      taskId: task.id,
+      projectPath: task.projectPath,
+      runtime: "codex",
+      category: "rm_non_temp",
+      actionSummary: "Acción de prueba",
+      commandOrPath: "src/prueba.ts",
+      fingerprint: "huella-carrera-pg",
+    });
+    const results = await Promise.allSettled([
+      storeA.decideApproval(approval.id, { status: "approved", decidedBy: "cli" }),
+      storeB.decideApproval(approval.id, { status: "rejected", decidedBy: "ui" }),
+    ]);
+    assert.deepEqual(results.map((result) => result.status).sort(), ["fulfilled", "rejected"]);
+    const final = await storeA.getApproval(approval.id);
+    assert.ok(final);
+    assert.deepEqual(
+      [final.status, final.decidedBy],
+      final.status === "approved" ? ["approved", "cli"] : ["rejected", "ui"],
+    );
+    assert.deepEqual(
+      (await storeA.listApprovals({ statuses: ["approved", "rejected"] })).map((item) => item.id),
+      [approval.id],
+    );
   });
 });

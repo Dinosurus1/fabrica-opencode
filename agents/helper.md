@@ -1,7 +1,7 @@
 ---
 description: Segunda opinión técnica breve, búsqueda de documentación con citas e ideas de tests. Solo lectura.
 mode: subagent
-model: opencode-go/glm-5.3-flash
+model: opencode/deepseek-v4.1-flash-free
 color: "#5da86b"
 permissions:
   - action: "*"

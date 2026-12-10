@@ -1,7 +1,7 @@
 ---
 description: Analista de producto y negocio. Convierte una necesidad en requisitos, historias y criterios de aceptación verificables. Solo escribe docs/requirements; no decide arquitectura ni implementa.
 mode: subagent
-model: opencode-go/glm-5.3
+model: opencode/deepseek-v4.1-flash-free
 color: "#38bdf8"
 steps: 20
 permissions:

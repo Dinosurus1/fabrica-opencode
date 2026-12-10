@@ -5,8 +5,8 @@
  * mirar: si el agente se quedaba sin cupo a mitad de sesión, la sesión se
  * detenía horas hasta que el cupo se renovaba (09-12). Ahora vigila el
  * transcript del agente (Claude Code y Codex) o el cupo oficial (Antigravity)
- * y, al detectar el límite, cierra la sesión agotada y abre al siguiente agente
- * con cupo en la misma terminal, con un prompt de relevo.
+ * y, al detectar el límite, cierra la sesión agotada, pregunta al dueño con qué
+ * agente sigue y lo abre en la misma terminal, con un prompt de relevo.
  *
  * Qué accede: lee los transcripts locales de los agentes (`~/.claude/projects`,
  * `~/.codex/sessions`) solo desde el momento del lanzamiento, y `agy usage`.
@@ -18,7 +18,19 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { carpetaClaude } from "./chats.js";
-import { AGENTES, geminiAgotado, leerUsoAntigravity, respaldoAntigravityDisponible, type AgenteId, type CuotaAntigravity } from "./agentes.js";
+import {
+  AGENTES,
+  agenteInstalado,
+  geminiAgotado,
+  geminiConCupo,
+  leerUsoAntigravity,
+  modeloRespaldoAntigravity,
+  ordenAgentes,
+  respaldoAntigravityAgotado,
+  respaldoAntigravityDisponible,
+  type AgenteId,
+  type CuotaAntigravity,
+} from "./agentes.js";
 
 export interface LimiteDetectado {
   agente: AgenteId;
@@ -192,8 +204,10 @@ export class LectorTranscripts {
 /** Antigravity publica su cupo: sin Gemini (o sin el modelo de respaldo en uso) es límite. */
 export function limiteAntigravity(cuota: CuotaAntigravity[], modelo: string | null): LimiteDetectado | null {
   if (cuota.length === 0) return null;
-  if (modelo) {
-    if (respaldoAntigravityDisponible(cuota)) return null;
+  // El grupo de cupo depende del modelo en uso: Claude/GPT (respaldo) o Gemini (también elegido a mano).
+  if (modelo && /^(claude|gpt)/i.test(modelo)) {
+    // Solo una ventana legible agotada cierra la sesión; una ilegible (NaN) no.
+    if (!respaldoAntigravityAgotado(cuota)) return null;
     return { agente: "antigravity", mensaje: `Antigravity sin cupo para ${modelo}`, renueva: null, transcript: null };
   }
   const agotado = geminiAgotado(cuota);
@@ -268,15 +282,75 @@ export function vigilarLimite(
 }
 
 /**
- * Agentes a excluir al elegir el relevo. Antigravity con Gemini agotado aún
- * puede seguir con su modelo de respaldo (elegirAgente lo decide); si el
- * agotado era el respaldo, se excluye. Un proyecto cliente nunca va a OpenCode.
+ * Agentes a excluir al elegir el relevo: el que se agotó, también Antigravity
+ * con Gemini agotado (su modelo de respaldo solo se ofrece como opción, ver
+ * `opcionesRelevo`). Un proyecto cliente nunca va a OpenCode.
  */
-export function excluirTrasLimite(limite: LimiteDetectado, modelo: string | null, cliente: boolean, previos: readonly AgenteId[] = []): AgenteId[] {
+export function excluirTrasLimite(limite: LimiteDetectado, cliente: boolean, previos: readonly AgenteId[] = []): AgenteId[] {
   const out = new Set<AgenteId>(previos);
-  if (limite.agente !== "antigravity" || modelo) out.add(limite.agente);
+  out.add(limite.agente);
   if (cliente) out.add("opencode");
   return [...out];
+}
+
+export interface OpcionRelevo {
+  agente: AgenteId;
+  /** Modelo a forzar (solo el respaldo de Antigravity); null = el del CLI. */
+  modelo: string | null;
+  etiqueta: string;
+}
+
+/**
+ * A quién se puede pasar el testigo, en el orden de la fábrica (la primera es
+ * la recomendada); el dueño elige. Tras agotarse Gemini no se vuelve a abrir
+ * Antigravity por su cuenta (09-12: dejaba al dueño en la CLI de Antigravity).
+ * Gemini solo se ofrece con cupo confirmado en todas sus ventanas (sin datos o
+ * con una ventana ilegible no se supone que tenga). Si no, el modelo de
+ * respaldo (cupo Claude/GPT de Antigravity) aparece al final, en cualquier
+ * eslabón de la cadena, mientras no se haya agotado (`respaldoAgotado`) y el
+ * cupo oficial lo confirme.
+ */
+export function opcionesRelevo(
+  limite: LimiteDetectado,
+  modelo: string | null,
+  cuota: CuotaAntigravity[],
+  excluir: readonly AgenteId[],
+  env: NodeJS.ProcessEnv = process.env,
+  respaldoAgotado = false,
+): OpcionRelevo[] {
+  const orden = ordenAgentes(env);
+  const out: OpcionRelevo[] = [];
+  let conGemini = false;
+  for (const agente of orden) {
+    if (excluir.includes(agente) || !agenteInstalado(agente, env)) continue;
+    if (agente === "antigravity") {
+      if (geminiConCupo(cuota)) {
+        out.push({ agente, modelo: null, etiqueta: "Antigravity con Gemini" });
+        conGemini = true;
+      }
+      continue;
+    }
+    out.push({ agente, modelo: null, etiqueta: AGENTES[agente].nombre });
+  }
+  const agotadoAhora = limite.agente === "antigravity" && modelo === modeloRespaldoAntigravity(env);
+  const antigravity = orden.includes("antigravity") && agenteInstalado("antigravity", env);
+  if (!conGemini && antigravity && !respaldoAgotado && !agotadoAhora && respaldoAntigravityDisponible(cuota)) {
+    const respaldo = modeloRespaldoAntigravity(env);
+    out.push({ agente: "antigravity", modelo: respaldo, etiqueta: `Antigravity con ${respaldo} (cupo aparte de Antigravity)` });
+  }
+  return out;
+}
+
+/**
+ * Respuesta al menú del relevo: índice elegido (Enter = la recomendada),
+ * `null` si cancela o `"invalida"` para volver a preguntar.
+ */
+export function respuestaRelevo(texto: string, total: number): number | null | "invalida" {
+  const r = texto.trim();
+  if (r === "") return 0;
+  if (/^n/i.test(r)) return null;
+  const n = Number(r);
+  return Number.isInteger(n) && n >= 1 && n <= total ? n - 1 : "invalida";
 }
 
 /** Tope de relevos encadenados en una misma entrada (evita bucles si el cupo informa mal). */

@@ -416,6 +416,29 @@ test("avisos: bloqueada que necesita al dueño y cola terminada, una sola vez ca
   }
 });
 
+test("avisos: la misma tarea que vuelve a bloquearse se avisa otra vez, aunque sea entre dos sondeos", async () => {
+  const w = world();
+  try {
+    const o = w.orchestrator(w.repos.a);
+    const { task: t } = await o.enqueue(task("tope"));
+    const { task: other } = await o.enqueue(task("sigue abierta"));
+    assert.ok(other);
+    const service = w.service();
+    await w.store.updateTask(t.id, { status: "blocked", parkedReason: "3 rondas seguidas de revisión con cambios solicitados (tope 3)" });
+    assert.equal((await service.watch()).length, 1);
+    // Sale y vuelve a bloquearse entre dos sondeos: el servicio nunca la ve fuera de blocked.
+    await w.store.updateTask(t.id, { status: "queued", parkedReason: null });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await w.store.updateTask(t.id, { status: "blocked", parkedReason: "3 rondas seguidas de revisión con cambios solicitados (tope 3)" });
+    const again = await service.watch();
+    assert.equal(again.length, 1, "segundo bloqueo, segundo aviso");
+    assert.match(again[0]!.title, /bloqueada/);
+    assert.equal((await service.watch()).length, 0, "sin cambios no se repite");
+  } finally {
+    w.cleanup();
+  }
+});
+
 test("de punta a punta: el aviso de la cola despierta al trabajador sin esperar al sondeo", async () => {
   const w = world({ claude: new FakeAdapter([writes("src/a.txt")], { id: "claude-code", family: "claude" }) });
   const service = w.service(ownerId(), { runtimes: ["claude-code"] });

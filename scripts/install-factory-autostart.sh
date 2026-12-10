@@ -21,6 +21,8 @@ if [ ! -f "$ROOT/ui/dist/index.html" ]; then
 fi
 
 mkdir -p "$UNIT_DIR" "$AUTOSTART_DIR"
+# Solo entradas absolutas del PATH (una relativa resolvería binarios del directorio de trabajo).
+PATH_ABS="$(printf '%s' "$PATH" | tr ':' '\n' | grep '^/' | paste -sd: -)"
 
 cat > "$UNIT_DIR/factory-ui.service" <<EOF
 [Unit]
@@ -34,6 +36,9 @@ WorkingDirectory=$ROOT/ui
 ExecStart="$NODE_BIN" server/index.mjs
 Environment=FACTORY_UI_HOST=127.0.0.1
 Environment=FACTORY_UI_PORT=$PORT
+# PATH de quien instala: systemd arranca con /usr/local/bin:/usr/bin y el panel
+# necesita agent-skills, claude, codex, agy y opencode (09-12).
+Environment="PATH=$PATH_ABS"
 EnvironmentFile=-$ROOT/ui/.env.local
 Restart=always
 RestartSec=3
