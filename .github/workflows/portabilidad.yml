@@ -1,0 +1,50 @@
+name: Portabilidad
+
+# macOS y Windows (fases 1–3 del plan de Windows), aparte del CI de Linux: un runner
+# de macOS sin capacidad o un fallo esperado en Windows no tumban el estado de main.
+# Obligatorio aquí: dependencias, tipos, lanzador en Node y la consola completa.
+# Las pruebas del plugin son informativas hasta la fase 2 (servicio, guardián, /proc).
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Un push nuevo a la misma rama cancela la ejecución anterior (minutos de macOS/Windows).
+concurrency:
+  group: portabilidad-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  portabilidad:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: Dependencias del plugin
+        run: npm ci
+        working-directory: plugins/factory
+      - name: Tipos (plugin + tools/factory)
+        run: npx --no-install tsc -p tsconfig.json
+        working-directory: plugins/factory
+      - name: Lanzador multiplataforma (compila y ejecuta la CLI)
+        run: node scripts/factory.mjs help
+      - name: Consola (tipos, Vitest, servidor y build)
+        run: npm ci && npm run check
+        working-directory: ui
+      - name: Pruebas del plugin (informativas hasta la fase 2)
+        continue-on-error: true
+        run: npm test
+        working-directory: plugins/factory

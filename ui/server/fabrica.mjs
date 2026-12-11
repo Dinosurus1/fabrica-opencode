@@ -14,7 +14,7 @@ import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -134,16 +134,19 @@ function gitInit(ruta, env) {
  * @param {NodeJS.ProcessEnv} env
  * @param {(dir: string) => boolean} [existe]
  */
-export function conBinarios(env, existe = existsSync) {
+export function conBinarios(env, existe = existsSync, plataforma = process.platform) {
+  // Solo Linux/macOS (systemd, launchd). En Windows la variable es `Path`, separada por `;`:
+  // reescribir un `PATH` con `:` dejaba a la consola sin `git` ni los CLI (CI windows-latest, 11-12).
+  if (plataforma === "win32") return env;
   const home = env.HOME || homedir();
   // Solo rutas absolutas: una entrada relativa (`./bin`) resolvería binarios del proyecto.
   const actual = (env.PATH ?? "").split(":").filter((dir) => dir.startsWith("/"));
   const extra = [
-    join(home, ".local", "bin"),
+    posix.join(home, ".local", "bin"),
     dirname(process.execPath),
-    join(home, ".opencode", "bin"),
-    join(home, ".cargo", "bin"),
-    join(home, ".local", "share", "mise", "shims"),
+    posix.join(home, ".opencode", "bin"),
+    posix.join(home, ".cargo", "bin"),
+    posix.join(home, ".local", "share", "mise", "shims"),
   ].filter((dir, i, all) => all.indexOf(dir) === i && !actual.includes(dir) && existe(dir));
   const path = [...extra, ...actual].join(":");
   return path === env.PATH ? env : { ...env, PATH: path };

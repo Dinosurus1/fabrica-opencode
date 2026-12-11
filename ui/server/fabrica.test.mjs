@@ -136,11 +136,14 @@ test("entorno: sin FACTORY_DATABASE_URL usa la base del servicio de la cola", ()
 test("conBinarios: el panel bajo systemd encuentra agent-skills y los CLI del usuario", () => {
   const home = "/h";
   const existe = (d) => ["/h/.local/bin", "/h/.opencode/bin"].includes(d);
-  const env = conBinarios({ HOME: home, PATH: "/usr/local/bin:/usr/bin" }, existe);
+  const env = conBinarios({ HOME: home, PATH: "/usr/local/bin:/usr/bin" }, existe, "linux");
   assert.equal(env.PATH, "/h/.local/bin:/h/.opencode/bin:/usr/local/bin:/usr/bin");
   const ya = { HOME: home, PATH: "/h/.local/bin:/h/.opencode/bin:/usr/bin" };
-  assert.equal(conBinarios(ya, existe), ya, "no duplica ni reordena lo que ya está");
-  assert.equal(conBinarios({ HOME: home, PATH: "./bin:/usr/bin::" }, existe).PATH, "/h/.local/bin:/h/.opencode/bin:/usr/bin", "sin entradas relativas");
+  assert.equal(conBinarios(ya, existe, "linux"), ya, "no duplica ni reordena lo que ya está");
+  assert.equal(conBinarios({ HOME: home, PATH: "./bin:/usr/bin::" }, existe, "linux").PATH, "/h/.local/bin:/h/.opencode/bin:/usr/bin", "sin entradas relativas");
+  // Windows: `Path` con `;`; tocarlo dejaba a la consola sin git (CI windows-latest).
+  const win = { USERPROFILE: "C:\\Users\\ana", Path: "C:\\Windows;C:\\Program Files\\Git\\cmd" };
+  assert.equal(conBinarios(win, () => true, "win32"), win, "en Windows no se toca");
 });
 
 test("Brain: un fallo al aprobar llega al panel con su motivo (409), no como 500", async () => {
@@ -281,7 +284,7 @@ test("proyectos desde el panel: registra o crea solo dentro del home y fuera del
   // Un enlace dentro del home que apunta fuera no saca la carpeta (ni el git init) del home.
   const fuera = join(dir, "disco-externo");
   mkdirSync(fuera, { recursive: true });
-  symlinkSync(fuera, join(home, "enlace"));
+  symlinkSync(fuera, join(home, "enlace"), "junction"); // junction: en Windows no exige administrador
   for (const mala of ["", "relativa/x", "/etc", home, "~", `${home}/../otro`, join(estado, "worktrees", "a"), "~/enlace/x", "~/enlace", 7]) {
     assert.throws(() => rutaProyectoPanel(mala, home, estado), (e) => e.status === 400, String(mala));
   }
