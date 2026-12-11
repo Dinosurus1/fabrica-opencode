@@ -1,6 +1,6 @@
 // Pruebas de la API de la fábrica con store y módulos falsos (sin PostgreSQL).
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -65,6 +65,8 @@ const modules = {
     listarProyectos: () => [{ slug: "demo", nombre: "Demo", ruta: dir, cliente: true, relevo: ["TRASPASO.md"] }],
     relevoVigente: (p) => p.relevo,
     rutaRelevo: (ruta, rel) => join(ruta, rel),
+    carpetaGeneral: () => join(dir, "general"),
+    factoryHome: () => join(dir, "estado"),
   },
   entrada: { siguientePaso: (texto) => (texto.includes("## Siguiente paso") ? "Probar la consola" : null) },
   brain: {
@@ -267,4 +269,72 @@ test("SSE: un solo LISTEN para varias pestañas, avisos entregados y LISTEN libe
   assert.equal(cerradas, 1, "sin pestañas se suelta el LISTEN");
   await api.close();
   s.close();
+});
+
+test("proyectos desde el panel: registra o crea solo dentro del home y fuera del estado de la fábrica", async () => {
+  const { rutaProyectoPanel } = await import("./fabrica.mjs");
+  const home = join(dir, "home");
+  const estado = join(home, ".local", "share", "factory");
+  mkdirSync(join(home, "Projects", "existente"), { recursive: true });
+  mkdirSync(estado, { recursive: true });
+  assert.equal(rutaProyectoPanel("~/Projects/x", home, estado), join(home, "Projects", "x"));
+  for (const mala of ["", "relativa/x", "/etc", home, "~", `${home}/../otro`, join(estado, "worktrees", "a"), 7]) {
+    assert.throws(() => rutaProyectoPanel(mala, home, estado), (e) => e.status === 400, String(mala));
+  }
+
+  const registrados = [];
+  const mods = {
+    ...modules,
+    registro: {
+      ...modules.registro,
+      factoryHome: () => estado,
+      carpetaGeneral: () => join(estado, "general"),
+    },
+    entrada: {
+      ...modules.entrada,
+      registrarProyecto: (ruta, opts) => {
+        if (ruta.endsWith("choca")) throw new Error("Ya hay un proyecto «Otro» con el identificador choca (/x); usa otro (--slug).");
+        registrados.push({ ruta, opts });
+        return { nuevo: true, archivo: "/r.json", proyecto: { slug: "s", nombre: opts.nombre ?? "n", ruta, cliente: opts.cliente } };
+      },
+    },
+  };
+  const api = createFabricaApi({ repo: dir, env: { HOME: home, PATH: process.env.PATH }, deps: { store, modules: mods } });
+  const srv = createServer((req, res) => void api.handle(req, res, new URL(req.url, "http://x")));
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  const url = `http://127.0.0.1:${srv.address().port}/api/fabrica/proyectos`;
+  const enviar = async (body) => {
+    const res = await fetch(url, { method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json" } });
+    return { status: res.status, body: await res.json() };
+  };
+  try {
+    const lista = await (await fetch(url)).json();
+    assert.equal(lista.general, join(estado, "general"));
+    assert.equal(lista.estado, estado);
+    const carpetas = await fetch(url.replace("/proyectos", "/carpetas"), {
+      method: "POST",
+      body: JSON.stringify({ rutas: [join(home, "Projects", "existente"), join(home, "Projects", "movida"), "/etc", "relativa", 3] }),
+      headers: { "content-type": "application/json" },
+    });
+    assert.deepEqual((await carpetas.json()).existen, [join(home, "Projects", "existente")], "solo existentes y dentro del home");
+    assert.ok(existsSync(lista.general), "la carpeta General se crea si falta");
+
+    assert.equal((await enviar({ ruta: "~/Projects/no-existe" })).status, 400, "registrar exige carpeta existente");
+    const ok = await enviar({ ruta: "~/Projects/existente", nombre: " Mi app ", cliente: true });
+    assert.equal(ok.status, 200);
+    assert.deepEqual(registrados.at(-1), { ruta: join(home, "Projects", "existente"), opts: { nombre: "Mi app", cliente: true } });
+
+    const nuevo = await enviar({ ruta: "~/Projects/nuevo", crear: true });
+    assert.equal(nuevo.status, 200);
+    assert.ok(existsSync(join(home, "Projects", "nuevo", ".git")), "crear hace git init");
+    assert.equal((await enviar({ ruta: "~/Projects/nuevo", crear: true })).status, 400, "no se crea encima de una carpeta");
+    assert.equal((await enviar({ ruta: "~/Projects/sin-padre/x", crear: true })).status, 400);
+
+    mkdirSync(join(home, "Projects", "choca"));
+    const choque = await enviar({ ruta: "~/Projects/choca" });
+    assert.equal(choque.status, 409);
+    assert.match(choque.body.error, /Ya hay un proyecto/);
+  } finally {
+    srv.close();
+  }
 });

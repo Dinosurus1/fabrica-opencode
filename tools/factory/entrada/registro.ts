@@ -55,6 +55,15 @@ export function registroDir(env: NodeJS.ProcessEnv = process.env): string {
   return join(factoryHome(env), "proyectos");
 }
 
+/**
+ * Carpeta de los chats que no son de ningún proyecto («General» en el panel):
+ * `FACTORY_GENERAL_DIR` o `<FACTORY_HOME>/general`. Vacía a propósito: el agente
+ * no arranca leyendo un repo ni el home entero.
+ */
+export function carpetaGeneral(env: NodeJS.ProcessEnv = process.env): string {
+  return env.FACTORY_GENERAL_DIR || join(factoryHome(env), "general");
+}
+
 /** Mismo slug que usa el contrato (`projects/<slug>.json`): el nombre de la carpeta. */
 export function slugDeRuta(ruta: string): string {
   return slugify(basename(resolve(ruta)));

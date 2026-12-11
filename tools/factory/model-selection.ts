@@ -331,6 +331,7 @@ export function freeCatalogModels(models: readonly ModelRecord[]): string[] {
         model.enabled &&
         model.authorized &&
         !model.prohibited &&
+        model.status !== "missing" &&
         (model.capabilities as Record<string, unknown> | null)?.tools !== false,
     )
     .map(modelRef);

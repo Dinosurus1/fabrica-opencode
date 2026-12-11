@@ -1417,3 +1417,43 @@ test("alcance: una entrega con más de 64 KB de rutas se revisa entera (sin reco
     ctx.cleanup();
   }
 });
+
+test("headless: una entrega con archivos fuera de alcance cuenta como intento fallido y no se queda reclamada", async () => {
+  // Smoke de Qwen (11-12): el modelo creó `two.txt` en vez de `dos.txt`; done()
+  // lanzaba, la tarea quedaba `claimed` sin sumar intentos y el servicio la
+  // retomaba sin fin.
+  const fuera = {
+    exitCode: 0,
+    output: "Listo",
+    effect: async (worktree: string) => {
+      await mkdir(join(worktree, "src"), { recursive: true });
+      await writeFile(join(worktree, "src/a.txt"), "hola\n");
+      await writeFile(join(worktree, "otro.txt"), "fuera\n");
+    },
+  };
+  const opencode = new FakeAdapter([fuera, fuera], { id: "opencode", family: "other" });
+  const ctx = setup({}, { opencode });
+  try {
+    const { task } = await ctx.orchestrator.enqueue({ ...hard, role: "impl_repetitive", difficulty: "easy", runtimePreference: ["opencode:free:*"] });
+    const first = await ctx.orchestrator.runHeadless("opencode", { maxAttempts: 2 });
+    assert.equal(first.status, "failed");
+    const mid = await ctx.store.getTask(task.id);
+    assert.equal(mid?.attempts, 1);
+    const claim = await ctx.store.activeClaim(task.id);
+    assert.ok(claim, "sigue reclamada para reintentar");
+    assert.equal(existsSync(join(claim.worktree, "otro.txt")), false, "lo de fuera se retira del worktree (queda copia en _rescate)");
+    const fallo = (await ctx.store.listEvents(task.id)).find((e) => e.kind === "headless_failed");
+    assert.match(String((fallo?.detail as { reason?: string })?.reason), /fuera de alcance: otro\.txt/);
+    assert.ok(existsSync(join(ctx.repo, "..", "wt", "_rescate")), "copia de rescate");
+
+    const second = await ctx.orchestrator.runHeadless("opencode", { maxAttempts: 2 });
+    assert.equal(second.status, "blocked");
+    const after = await ctx.store.getTask(task.id);
+    assert.equal(after?.status, "blocked");
+    assert.equal(after?.attempts, 2);
+    assert.equal(await ctx.store.activeClaim(task.id), null, "bloqueada libera el worktree");
+    assert.equal(opencode.calls.length, 2);
+  } finally {
+    ctx.cleanup();
+  }
+});

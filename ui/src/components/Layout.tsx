@@ -90,7 +90,7 @@ export function Layout() {
   const queryClient = useQueryClient();
   useViewportHeight();
   const online = useOnlineStatus();
-  const { projects, project, projectId, setProjectId } = useProject();
+  const { projects, project, selectProject } = useProject();
   const health = useFactoryHealth(project?.canonical);
   const info = useQuery({
     queryKey: ["opencode", "info"],
@@ -312,15 +312,15 @@ export function Layout() {
 
           <div className="relative min-w-0">
             <select
-              className="h-8 max-w-[340px] appearance-none rounded-lg border border-line bg-carbon-900 pl-3 pr-8 text-xs font-medium text-ink outline-none focus:border-violet"
-              value={projectId}
-              onChange={(event) => setProjectId(event.target.value)}
+              className="h-8 max-w-[min(340px,calc(100vw_-_9rem))] appearance-none rounded-lg border border-line bg-carbon-900 pl-3 pr-8 text-xs font-medium text-ink outline-none focus:border-violet"
+              value={project?.key ?? ""}
+              onChange={(event) => selectProject(event.target.value)}
               aria-label="Proyecto activo"
             >
               {projects.length === 0 ? <option value="">Sin proyectos</option> : null}
               {projects.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {shortPath(item.canonical)}
+                <option key={item.key} value={item.key}>
+                  {item.registrado || item.general ? item.nombre : shortPath(item.canonical)}
                 </option>
               ))}
             </select>

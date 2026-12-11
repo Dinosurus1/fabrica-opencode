@@ -1639,8 +1639,55 @@ export class Orchestrator {
       const files = await this.changedFiles(task, worktree);
       await writeFile(join(worktree, handoffPath(task)), handoffFromOutput(task, files, extractAgentText(result.output), runtime));
     }
-    const done = await this.done(task.id);
+    let done: Awaited<ReturnType<Orchestrator["done"]>>;
+    try {
+      done = await this.done(task.id);
+    } catch (error) {
+      // Una entrega que no se puede cerrar (archivos fuera de alcance, HANDOFF
+      // inválido) es un intento fallido. Antes la excepción dejaba la tarea
+      // `claimed` sin sumar intentos y el servicio la retomaba sin fin (smoke de Qwen, 11-12).
+      return this.failUndeliverable(task, runtime, worktree, error instanceof Error ? error.message : String(error), options.maxAttempts);
+    }
     return { status: "ready_for_review", taskId: task.id, review: done.review.id, reviewRoute: done.decision };
+  }
+
+  /**
+   * Intento headless que terminó bien pero no se pudo entregar: guarda lo de
+   * dentro del alcance, rescata y retira lo de fuera (copia en `_rescate`) para
+   * que el reintento empiece limpio, y cuenta el intento.
+   */
+  private async failUndeliverable(
+    task: RtTask,
+    runtime: RuntimeId,
+    worktree: string,
+    reason: string,
+    maxAttempts: number | undefined,
+  ): Promise<Record<string, unknown>> {
+    const rescued = await this.checkpoint(task.id, `entrega rechazada: ${tail(reason, 200)}`, { auto: true });
+    const pending = (await git(worktree, ["status", "--porcelain", "-z", "--untracked-files=all", "--no-renames"]))
+      .split("\0")
+      .filter((entry) => entry.length > 3)
+      .map((entry) => entry.slice(3));
+    const outside = this.outsideAllowed(task, pending);
+    const tracked = new Set(lines(await git(worktree, ["ls-tree", "-r", "--name-only", "HEAD", "--", ...outside])));
+    for (const file of outside) {
+      if (tracked.has(file)) await git(worktree, ["checkout", "HEAD", "--", file]);
+      else await rm(join(worktree, file), { recursive: true, force: true });
+    }
+    await this.store.addEvent({
+      taskId: task.id,
+      runtime,
+      kind: "headless_failed",
+      detail: { reason: tail(reason, 2_000), checkpoint: rescued.sha, removed: outside },
+    });
+    const attempts = task.attempts + 1;
+    const blocked = attempts >= (maxAttempts ?? Number.POSITIVE_INFINITY);
+    await this.store.updateTask(task.id, { attempts, ...(blocked ? { status: "blocked", parkedReason: `${attempts} entregas rechazadas: ${tail(reason, 200)}` } : {}) });
+    if (blocked) {
+      const current = await this.store.activeClaim(task.id);
+      if (current) await this.releaseWorktree(task, current, "bloqueada por reintentos");
+    }
+    return { status: blocked ? "blocked" : "failed", taskId: task.id, reason, attempts };
   }
 
   // -------------------------------------------------------------------------

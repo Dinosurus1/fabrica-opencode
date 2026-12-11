@@ -91,6 +91,8 @@ interface HandoffMeta {
 
 interface NewChatDraft {
   mode: "new" | "continuation";
+  /** Carpeta donde se abre: el proyecto activo, otro registrado o General (sin proyecto). */
+  directory: string;
   title: string;
   agent: string;
   model: string;
@@ -259,7 +261,7 @@ function buildHandoffPrompt(session: Session, messages: SessionMessage[]): strin
 }
 
 export function SessionsPage() {
-  const { projectId, project, projects, setProjectId } = useProject();
+  const { projectId, projectIds, project, projects, selectProject } = useProject();
   const directory = project?.canonical;
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -593,7 +595,8 @@ export function SessionsPage() {
     return allSessions
       .filter((session) => !isTemporaryDirectory(session.location?.directory))
       .filter((session) => {
-        if (onlyProject && session.projectID !== projectId) return false;
+        // Por ruta: OpenCode a veces tiene varios id para la misma carpeta.
+        if (onlyProject && !projectIds.includes(session.projectID) && session.location?.directory !== project?.key) return false;
         if (session.parentID) return showSubagents;
         return Boolean(session.agent) && Boolean(session.title?.trim());
       })
@@ -604,7 +607,7 @@ export function SessionsPage() {
           .includes(text);
       })
       .sort((left, right) => right.time.updated - left.time.updated);
-  }, [allSessions, onlyProject, projectId, query, showSubagents]);
+  }, [allSessions, onlyProject, projectIds, project?.key, query, showSubagents]);
 
   useEffect(() => {
     if (!selected) return;
@@ -1000,6 +1003,7 @@ export function SessionsPage() {
   const createChat = useMutation({
     mutationFn: async (draft: NewChatRequest) => {
       const slash = draft.model.indexOf("/");
+      const where = draft.directory || directory;
       const created = await api.createSession({
         title: draft.title.trim() || truncate(draft.prompt.trim(), 60) || "Nueva sesión",
         agent: draft.agent || undefined,
@@ -1007,7 +1011,7 @@ export function SessionsPage() {
           slash > 0
             ? { providerID: draft.model.slice(0, slash), id: draft.model.slice(slash + 1) }
             : undefined,
-        directory,
+        directory: where,
       });
       let profileWarning: string | null = null;
       if (draft.profileId) {
@@ -1017,7 +1021,7 @@ export function SessionsPage() {
           const approval = await rpc<{ approved: boolean; approval_id?: string; issues?: Array<{ message: string }> }>(
             "profiles.approval_request",
             { profile_id: draft.profileId, session_id: created.id },
-            directory,
+            where,
           );
           if (!approval.approved || !approval.approval_id) {
             throw new Error(
@@ -1027,7 +1031,7 @@ export function SessionsPage() {
           const applied = await rpc<{ applied: boolean; warnings?: string[]; session_updated?: boolean }>(
             "profiles.apply",
             { id: draft.profileId, confirmed: true, session_id: created.id, approval_id: approval.approval_id },
-            directory,
+            where,
           );
           if (!applied.applied) {
             profileWarning = "El perfil no se aplicó: revisa su validación en Models.";
@@ -1067,6 +1071,7 @@ export function SessionsPage() {
       }
       setNewChat(null);
       draftAttachments.clear();
+      if (draft.directory && draft.directory !== project?.key) selectProject(draft.directory);
       setSelectedId(created.id);
       setListOpen(false);
       if (prompted && !promptError) markPending(created.id);
@@ -1152,6 +1157,7 @@ export function SessionsPage() {
     draftAttachments.clear();
     setNewChat({
       mode: "new",
+      directory: directory ?? "",
       title: "",
       agent: defaultChatAgent(selected),
       model: selected?.model ? `${selected.model.providerID}/${selected.model.id}` : "",
@@ -1202,6 +1208,7 @@ export function SessionsPage() {
   ) => {
     setNewChat({
       mode: "continuation",
+      directory: directory ?? "",
       title: titleForHandoff(objective, generation),
       agent: defaultChatAgent(selected),
       model: selected?.model ? `${selected.model.providerID}/${selected.model.id}` : "",
@@ -1411,25 +1418,26 @@ export function SessionsPage() {
           const needle = arg.toLowerCase();
           const match = projects.find(
             (item) =>
-              item.id === arg ||
+              item.ids.includes(arg) ||
+              item.nombre.toLowerCase() === needle ||
               item.canonical.toLowerCase() === needle ||
               item.canonical.toLowerCase().endsWith(`/${needle}`) ||
-              item.canonical.split("/").pop()?.toLowerCase() === needle,
+              item.canonical.split(/[\\/]/).pop()?.toLowerCase() === needle,
           );
           if (!match) {
             setNotice(`Proyecto no encontrado: ${arg}. Usa /cd para ver la lista.`);
             return;
           }
-          setProjectId(match.id);
-          setNotice(`Proyecto activo: ${match.canonical}`);
+          selectProject(match.key);
+          setNotice(`Proyecto activo: ${match.nombre} (${match.canonical})`);
           return;
         }
         setCommandPicker({
           title: "Proyectos",
-          options: projects.map((item) => ({ label: item.canonical, value: item.id })),
+          options: projects.map((item) => ({ label: item.registrado || item.general ? `${item.nombre} · ${item.canonical}` : item.canonical, value: item.key })),
           onPick: (value) => {
-            const match = projects.find((item) => item.id === value);
-            setProjectId(value);
+            const match = projects.find((item) => item.key === value);
+            selectProject(value);
             setCommandPicker(null);
             setNotice(match ? `Proyecto activo: ${match.canonical}` : "Proyecto cambiado.");
           },
@@ -2096,6 +2104,22 @@ export function SessionsPage() {
                 />
               </Field>
             ) : null}
+            <Field
+              label="Dónde"
+              hint="General es para lo que no es de ningún proyecto. ¿Proyecto nuevo? Regístralo o créalo en Projects."
+            >
+              <select
+                className="field"
+                value={newChat.directory}
+                onChange={(event) => setNewChat({ ...newChat, directory: event.target.value })}
+              >
+                {projects.map((item) => (
+                  <option key={item.key} value={item.key}>
+                    {item.registrado || item.general ? item.nombre : shortPath(item.canonical)}
+                  </option>
+                ))}
+              </select>
+            </Field>
             <Field label="Título" hint="Opcional; si lo dejas vacío se usa el primer prompt.">
               <input
                 className="field"
@@ -2296,7 +2320,7 @@ export function SessionsPage() {
               </span>
             </div>
             <p className="text-[10px] text-faint">
-              Proyecto: <span className="font-mono">{directory ?? "location por defecto"}</span>
+              Carpeta: <span className="font-mono">{shortPath(newChat.directory || directory) || "location por defecto"}</span>
             </p>
             {createChat.isError ? (
               <div className="rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-[11px] text-danger">

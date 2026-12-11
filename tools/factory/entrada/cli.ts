@@ -1045,6 +1045,63 @@ async function menuAgentes(
  * Resuelve un comando de entrada; devuelve null si no lo es (lo atiende la CLI
  * de la cola). `contracts` es el directorio de contratos de la fábrica.
  */
+export interface OpcionesRegistro {
+  nombre?: string;
+  slug?: string;
+  /** Solo puede encender la marca: un proyecto de cliente no deja de serlo al re-registrarlo. */
+  cliente?: boolean;
+  /** Archivos de relevo extra, separados por comas (relativos al proyecto, absolutos o con `~/`). */
+  relevo?: string;
+  alias?: string;
+  quitarAlias?: string;
+}
+
+/**
+ * Registra o actualiza un proyecto (lo usan `factory registrar` y el panel):
+ * relevo detectado, alias, proyecto de Antigravity y skills propuestas por el stack.
+ */
+export function registrarProyecto(
+  ruta: string,
+  opts: OpcionesRegistro,
+  env: NodeJS.ProcessEnv = process.env,
+): { proyecto: Proyecto; archivo: string; nuevo: boolean } {
+  let p: Proyecto;
+  let nuevo = false;
+  try {
+    const previo = cargarProyecto(ruta, env);
+    // Se conservan las entradas manuales (--relevo) que sigan existiendo.
+    const detectado = detectarRelevo(previo.ruta, previo.slug, env);
+    const manuales = previo.relevo.filter((r) => isAbsolute(r) || !detectado.includes(r));
+    p = {
+      ...previo,
+      relevo: [...new Set([...detectado, ...manuales])].filter((r) => existsSync(rutaRelevo(previo.ruta, r))),
+      cliente: opts.cliente === true || previo.cliente,
+      nombre: opts.nombre?.trim() || previo.nombre,
+    };
+  } catch {
+    p = nuevoProyecto(ruta, { nombre: opts.nombre, slug: opts.slug, cliente: opts.cliente === true, env });
+    nuevo = true;
+    // Dos carpetas con el mismo nombre en rutas distintas: guardar pisaba el registro del otro.
+    const choca = listarProyectos(env).find((x) => x.slug === p.slug && x.ruta !== p.ruta);
+    if (choca) throw new Error(`Ya hay un proyecto «${choca.nombre}» con el identificador ${p.slug} (${choca.ruta}); usa otro (--slug).`);
+  }
+  if (opts.relevo) {
+    const nuevos = opts.relevo.split(",").map((x) => x.trim().replace(/^~(?=[/\\])/, env.HOME ?? homedir())).filter(Boolean);
+    const faltan = nuevos.filter((r) => !existsSync(rutaRelevo(p.ruta, r)));
+    if (faltan.length) throw new Error(`No existe: ${faltan.join(", ")}.`);
+    p = { ...p, relevo: [...new Set([...nuevos, ...p.relevo])] };
+  }
+  if (opts.quitarAlias) {
+    const fuera = new Set(opts.quitarAlias.split(",").map((x) => x.trim()));
+    p = { ...p, alias: p.alias.filter((x) => !fuera.has(x)) };
+  }
+  if (opts.alias) p = { ...p, alias: [...new Set([...p.alias, ...opts.alias.split(",").map((x) => x.trim()).filter(Boolean)])] };
+  p = { ...p, antigravityProyecto: p.antigravityProyecto ?? proyectoAntigravity(p.ruta, env) };
+  const catalogo = leerCatalogo(env);
+  if (catalogo.length) p = { ...p, skills: fusionarPropuestas(p.skills, detectarSkills(p.ruta, catalogo), yaCargados(p.ruta, leerEstadoSkills(env), leerModos(env))) };
+  return { proyecto: p, archivo: guardarProyecto(p, env), nuevo };
+}
+
 export async function mainEntrada(argv: string[], contracts: string | null = null, env: NodeJS.ProcessEnv = process.env): Promise<number | null> {
   const a = parseEntrada(argv);
   const cmd = a.pos[0];
@@ -1075,40 +1132,18 @@ export async function mainEntrada(argv: string[], contracts: string | null = nul
     return 0;
   }
   if (cmd === "registrar") {
-    const ruta = resolve(a.pos[1] ?? ".");
-    let p: Proyecto;
-    try {
-      const previo = cargarProyecto(ruta, env);
-      // Se conservan las entradas manuales (--relevo) que sigan existiendo.
-      const manuales = previo.relevo.filter((r) => isAbsolute(r) || !detectarRelevo(previo.ruta, previo.slug, env).includes(r));
-      const detectado = detectarRelevo(previo.ruta, previo.slug, env);
-      p = {
-        ...previo,
-        relevo: [...new Set([...detectado, ...manuales])].filter((r) => existsSync(rutaRelevo(previo.ruta, r))),
-        cliente: a.flags.has("cliente") || previo.cliente,
-        nombre: str(a, "nombre") ?? previo.nombre,
-      };
-    } catch {
-      p = nuevoProyecto(ruta, { nombre: str(a, "nombre"), slug: str(a, "slug"), cliente: a.flags.has("cliente"), env });
-    }
-    const extra = str(a, "relevo");
-    if (extra) {
-      const nuevos = extra.split(",").map((x) => x.trim().replace(/^~(?=\/)/, env.HOME ?? "")).filter(Boolean);
-      const faltan = nuevos.filter((r) => !existsSync(rutaRelevo(p.ruta, r)));
-      if (faltan.length) throw new Error(`No existe: ${faltan.join(", ")}.`);
-      p = { ...p, relevo: [...new Set([...nuevos, ...p.relevo])] };
-    }
-    const quitar = str(a, "quitar-alias");
-    if (quitar) {
-      const fuera = new Set(quitar.split(",").map((x) => x.trim()));
-      p = { ...p, alias: p.alias.filter((x) => !fuera.has(x)) };
-    }
-    const alias = str(a, "alias");
-    if (alias) p = { ...p, alias: [...new Set([...p.alias, ...alias.split(",").map((x) => x.trim()).filter(Boolean)])] };
-    p = { ...p, antigravityProyecto: p.antigravityProyecto ?? proyectoAntigravity(p.ruta, env) };
-    const catalogo = leerCatalogo(env);
-    if (catalogo.length) p = { ...p, skills: fusionarPropuestas(p.skills, detectarSkills(p.ruta, catalogo), yaCargados(p.ruta, leerEstadoSkills(env), leerModos(env))) };
-    const file = guardarProyecto(p, env);
+    const { proyecto: p, archivo: file } = registrarProyecto(
+      resolve(a.pos[1] ?? "."),
+      {
+        nombre: str(a, "nombre"),
+        slug: str(a, "slug"),
+        cliente: a.flags.has("cliente"),
+        relevo: str(a, "relevo"),
+        alias: str(a, "alias"),
+        quitarAlias: str(a, "quitar-alias"),
+      },
+      env,
+    );
     console.log(`Registrado ${p.nombre} (${p.slug}) → ${file}`);
     console.log(`Alias (chats desde ~): ${p.alias.join(", ") || "ninguno"}  ·  Relevo: ${p.relevo.join(", ") || "ninguno"}  ·  Skills propuestas: ${p.skills.propuestas.map(claveDe).join(", ") || "ninguna"}`);
     return 0;

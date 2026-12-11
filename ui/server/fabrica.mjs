@@ -11,10 +11,10 @@
  * `index.mjs` antes de llegar aquí.
  */
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -57,6 +57,37 @@ const SEGUROS = /^(La memoria conjunta está llena|Ya existe otra skill|No hay p
 
 function badRequest(message) {
   return Object.assign(new Error(message), { status: 400 });
+}
+
+/** `dentro` está en `base` o debajo (sin salir con `..`); sirve igual con rutas de Windows. */
+function dentroDe(base, dentro) {
+  const rel = relative(base, dentro);
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+/**
+ * Ruta de un proyecto pedida desde el panel: absoluta o con `~`, dentro del home
+ * del dueño (no el home entero) y fuera de la carpeta de estado de la fábrica
+ * (worktrees, chats generales). El panel puede estar expuesto al celular: no se
+ * registra ni se crea nada fuera de ahí.
+ * @param {unknown} valor
+ * @param {string} home
+ * @param {string} estado carpeta de estado de la fábrica (FACTORY_HOME)
+ */
+export function rutaProyectoPanel(valor, home, estado) {
+  if (typeof valor !== "string" || !valor.trim() || valor.length > 1024) throw badRequest("Falta la carpeta del proyecto.");
+  const texto = valor.trim().replace(/^~(?=$|[/\\])/, home);
+  if (!isAbsolute(texto)) throw badRequest("La carpeta debe ser una ruta completa (o empezar por ~/).");
+  const ruta = resolve(texto);
+  if (!dentroDe(home, ruta) || ruta === resolve(home)) throw badRequest("La carpeta debe estar dentro de tu carpeta personal (y no ser ella misma).");
+  if (dentroDe(estado, ruta)) throw badRequest("Esa carpeta es de la fábrica (worktrees o chats generales), no un proyecto.");
+  return ruta;
+}
+
+function gitInit(ruta, env) {
+  return new Promise((done, fail) =>
+    execFile("git", ["init", "-q"], { cwd: ruta, env, timeout: 30_000 }, (error) => (error ? fail(error) : done())),
+  );
 }
 
 /**
@@ -372,7 +403,48 @@ export function createFabricaApi({ repo, env: envBase = process.env, deps = null
         }
         return { slug: p.slug, nombre: p.nombre, ruta: p.ruta, cliente: p.cliente === true, relevo, siguiente };
       });
-      return { proyectos };
+      // Carpeta de los chats sin proyecto («General»): propia de la fábrica, se crea si falta.
+      const general = registro.carpetaGeneral(env);
+      mkdirSync(general, { recursive: true });
+      // `estado`: carpeta de la fábrica (worktrees, revisiones…); lo de dentro nunca es un proyecto.
+      return { proyectos, general, estado: registro.factoryHome(env) };
+    },
+    "POST /api/fabrica/carpetas": async (_ctx, req) => {
+      // Qué carpetas de la lista de OpenCode siguen existiendo (las movidas o borradas
+      // no se ofrecen para registrar). Solo responde por rutas dentro del home.
+      const body = await readJson(req, 64 * 1024);
+      if (!Array.isArray(body.rutas) || body.rutas.length > 500) throw badRequest("«rutas» debe ser una lista (máx. 500).");
+      const home = env.HOME || homedir();
+      const existen = body.rutas.filter(
+        (ruta) => typeof ruta === "string" && isAbsolute(ruta) && dentroDe(home, resolve(ruta)) && existsSync(ruta) && statSync(ruta).isDirectory(),
+      );
+      return { existen };
+    },
+    "POST /api/fabrica/proyectos": async (ctx, req) => {
+      // Registrar una carpeta existente o crear un proyecto nuevo (carpeta + git init).
+      const body = await readJson(req);
+      const { registro, entrada } = ctx.modules;
+      const home = env.HOME || homedir();
+      const ruta = rutaProyectoPanel(body.ruta, home, registro.factoryHome(env));
+      const nombre = typeof body.nombre === "string" ? body.nombre.trim().slice(0, 120) : "";
+      if (body.crear === true) {
+        if (existsSync(ruta)) throw badRequest("Esa carpeta ya existe: desmarca «Crear carpeta nueva» para registrarla.");
+        if (!existsSync(dirname(ruta))) throw badRequest(`No existe la carpeta donde se crearía: ${dirname(ruta)}.`);
+        mkdirSync(ruta);
+        await gitInit(ruta, env);
+      } else if (!existsSync(ruta) || !statSync(ruta).isDirectory()) {
+        throw badRequest("No existe esa carpeta. Marca «Crear carpeta nueva» si es un proyecto nuevo.");
+      }
+      let registrado;
+      try {
+        registrado = entrada.registrarProyecto(ruta, { nombre: nombre || undefined, cliente: body.cliente === true }, env);
+      } catch (error) {
+        const mensaje = error instanceof Error ? error.message : String(error);
+        if (/^Ya hay un proyecto/.test(mensaje)) throw Object.assign(new Error(mensaje.split("\n")[0]), { status: 409 });
+        throw error;
+      }
+      const p = registrado.proyecto;
+      return { ok: true, nuevo: registrado.nuevo, proyecto: { slug: p.slug, nombre: p.nombre, ruta: p.ruta, cliente: p.cliente === true } };
     },
     "GET /api/fabrica/acta": async (ctx, _req, url) => {
       // Acta de relevo a mano (git, relevo, cola y final de la última sesión del agente). Solo se muestra: no se guarda copia.

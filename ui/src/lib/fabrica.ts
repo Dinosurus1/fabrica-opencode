@@ -128,7 +128,21 @@ export const fabrica = {
   estado: () => get<EstadoFabrica>("estado"),
   tareas: () => get<{ proyectos: ColaProyecto[] }>("tareas"),
   relevos: () => get<{ relevos: Relevo[] }>("relevos"),
-  proyectos: () => get<{ proyectos: ProyectoRegistrado[] }>("proyectos"),
+  /** Registrados en la fábrica y la carpeta de los chats sin proyecto («General»). */
+  proyectos: () => get<{ proyectos: ProyectoRegistrado[]; general?: string | null; estado?: string | null }>("proyectos"),
+  /** De estas rutas, las que siguen existiendo (dentro del home). */
+  carpetasExistentes: (rutas: string[]) =>
+    jsonRequest<{ existen: string[] }>("/api/fabrica/carpetas", {
+      method: "POST",
+      body: JSON.stringify({ rutas }),
+      headers: { "x-factory-ui": "1" },
+    }),
+  /** Registra una carpeta existente o crea un proyecto nuevo (carpeta + git init). */
+  registrarProyecto: (body: { ruta: string; nombre?: string; cliente?: boolean; crear?: boolean }) =>
+    jsonRequest<{ ok: true; nuevo: boolean; proyecto: Pick<ProyectoRegistrado, "slug" | "nombre" | "ruta" | "cliente"> }>(
+      "/api/fabrica/proyectos",
+      { method: "POST", body: JSON.stringify(body), headers: { "x-factory-ui": "1" } },
+    ),
   brain: () => get<{ pendientes: Pendiente[] }>("brain"),
   acta: (proyecto: string, agente: "claude" | "codex") =>
     get<{ texto: string; conSesion: boolean }>(`acta?proyecto=${encodeURIComponent(proyecto)}&agente=${agente}`),

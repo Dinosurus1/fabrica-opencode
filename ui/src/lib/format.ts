@@ -55,7 +55,8 @@ export function relativeTime(value: string | number | null | undefined): string 
 
 export function shortPath(path: string | null | undefined): string {
   if (!path) return "—";
-  return path.replace(/^\/home\/[^/]+/, "~");
+  // Linux (/home/x), macOS (/Users/x) y Windows (C:\Users\x o C:/Users/x).
+  return path.replace(/^(\/home\/[^/]+|\/Users\/[^/]+|[A-Za-z]:[\\/]Users[\\/][^\\/]+)(?=$|[\\/])/, "~");
 }
 
 export function modelLabel(providerId: string | null | undefined, modelId: string | null | undefined): string {

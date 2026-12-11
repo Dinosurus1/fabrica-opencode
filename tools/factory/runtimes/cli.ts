@@ -375,6 +375,7 @@ async function freeModels(pool: PgPoolLike): Promise<string[]> {
     const { rows } = await pool.query<{ ref: string }>(
       `SELECT provider_id || '/' || model_id AS ref FROM factory_models
        WHERE pricing_kind = 'free' AND enabled AND authorized AND NOT prohibited
+         AND status IS DISTINCT FROM 'missing'
          AND COALESCE((capabilities->>'tools')::boolean, true)
        ORDER BY provider_id, model_id`,
     );

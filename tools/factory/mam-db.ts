@@ -852,6 +852,20 @@ export class MamStore {
            updated_at = now()`,
         [JSON.stringify(uniquePayload)],
       );
+      // Lo que un proveedor sincronizado ya no ofrece queda como `missing` (no se
+      // borra: precios y ejecuciones lo referencian). Sin esto la cola seguía
+      // asignando modelos gratis retirados meses atrás (catálogo del 17-11, smoke 11-12).
+      // Un proveedor ausente de esta sincronización (p. ej., Ollama apagado) no se toca.
+      await this.query(
+        `UPDATE factory_models SET status = 'missing', updated_at = now()
+         WHERE provider_id = ANY($1::text[])
+           AND NOT ((provider_id || '/' || model_id) = ANY($2::text[]))
+           AND status IS DISTINCT FROM 'missing'`,
+        [
+          [...new Set(uniquePayload.map((model) => model.provider_id))],
+          uniquePayload.map((model) => `${model.provider_id}/${model.model_id}`),
+        ],
+      );
     }
 
     const agentPayload = agents.map((agent) => ({

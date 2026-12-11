@@ -32,6 +32,10 @@ describe("format", () => {
   it("acorta rutas del home y etiqueta modelos", () => {
     expect(shortPath(`${homedir()}/.config/opencode`)).toBe("~/.config/opencode");
     expect(shortPath(null)).toBe("—");
+    expect(shortPath("/Users/ana/proyectos/web")).toBe("~/proyectos/web");
+    expect(shortPath("C:\\Users\\Ana\\proyectos")).toBe("~\\proyectos");
+    expect(shortPath("/home/ana2")).toBe("~");
+    expect(shortPath("/homero/x")).toBe("/homero/x");
     expect(modelLabel("opencode-go", "deepseek-v4.1-flash")).toBe(
       "opencode-go/deepseek-v4.1-flash",
     );
