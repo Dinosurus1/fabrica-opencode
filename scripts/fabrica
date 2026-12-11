@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Entrada de la fábrica: elegir proyecto y entrar con Gemini, Codex, Claude u OpenCode.
-# Sin argumentos abre el menú; con argumentos equivale a `factory <comando>`.
+# Entrada de la fábrica (envoltorio de scripts/fabrica.mjs, multiplataforma).
 set -euo pipefail
-here="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
-if [[ $# -eq 0 ]]; then exec "$here/factory" fabrica; fi
-exec "$here/factory" "$@"
+exec node "$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)/fabrica.mjs" "$@"

@@ -11,10 +11,10 @@
  * `index.mjs` antes de llegar aquí.
  */
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -65,6 +65,39 @@ function dentroDe(base, dentro) {
   return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
 }
 
+/** Ruta con los enlaces simbólicos resueltos en el tramo que ya existe (el resto, tal cual). */
+function rutaReal(ruta) {
+  let base = ruta;
+  const resto = [];
+  while (!existsSync(base)) {
+    const padre = dirname(base);
+    if (padre === base) return ruta;
+    resto.unshift(basename(base));
+    base = padre;
+  }
+  try {
+    return join(realpathSync(base), ...resto);
+  } catch {
+    return ruta;
+  }
+}
+
+/** Dentro del home (no el home mismo), también con los enlaces resueltos. */
+function dentroDelHome(ruta, home) {
+  const real = rutaReal(ruta);
+  const homeReal = rutaReal(resolve(home));
+  return [[ruta, resolve(home)], [real, homeReal]].every(([r, h]) => dentroDe(h, r) && r !== h);
+}
+
+/** Es directorio (sin lanzar si desaparece, es un enlace roto o no hay permiso). */
+function esCarpeta(ruta) {
+  try {
+    return statSync(ruta).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Ruta de un proyecto pedida desde el panel: absoluta o con `~`, dentro del home
  * del dueño (no el home entero) y fuera de la carpeta de estado de la fábrica
@@ -79,8 +112,11 @@ export function rutaProyectoPanel(valor, home, estado) {
   const texto = valor.trim().replace(/^~(?=$|[/\\])/, home);
   if (!isAbsolute(texto)) throw badRequest("La carpeta debe ser una ruta completa (o empezar por ~/).");
   const ruta = resolve(texto);
-  if (!dentroDe(home, ruta) || ruta === resolve(home)) throw badRequest("La carpeta debe estar dentro de tu carpeta personal (y no ser ella misma).");
-  if (dentroDe(estado, ruta)) throw badRequest("Esa carpeta es de la fábrica (worktrees o chats generales), no un proyecto.");
+  // Se comprueba la ruta escrita y la real: un enlace dentro del home no saca la carpeta (ni el git init) fuera de él.
+  if (!dentroDelHome(ruta, home)) throw badRequest("La carpeta debe estar dentro de tu carpeta personal (y no ser ella misma).");
+  if (dentroDe(estado, ruta) || dentroDe(rutaReal(resolve(estado)), rutaReal(ruta))) {
+    throw badRequest("Esa carpeta es de la fábrica (worktrees o chats generales), no un proyecto.");
+  }
   return ruta;
 }
 
@@ -160,9 +196,12 @@ export function databaseUrl(env) {
 /** Módulos compilados de la fábrica; compila con el lanzador si faltan o están viejos. */
 async function loadModules(repo, env = process.env) {
   const build = join(repo, "plugins", "factory", ".cli-build", "tools", "factory");
-  const launcher = join(repo, "scripts", "factory");
+  // Lanzador en Node (no el envoltorio de bash): compila igual en Linux, macOS y Windows.
+  const launcher = join(repo, "scripts", "factory.mjs");
   // Asíncrono: la primera petición espera a la compilación sin bloquear al resto del servidor.
-  if (existsSync(launcher)) await new Promise((done) => execFile(launcher, ["help"], { timeout: 180_000, env }, () => done()));
+  if (existsSync(launcher)) {
+    await new Promise((done) => execFile(process.execPath, [launcher, "help"], { timeout: 180_000, env }, () => done()));
+  }
   const load = (rel) => import(pathToFileURL(join(build, rel)).href);
   const [store, serviceCli, registro, brain, relevo, entrada, dueno, acta] = await Promise.all([
     load("runtimes/store.js"),
@@ -405,7 +444,11 @@ export function createFabricaApi({ repo, env: envBase = process.env, deps = null
       });
       // Carpeta de los chats sin proyecto («General»): propia de la fábrica, se crea si falta.
       const general = registro.carpetaGeneral(env);
-      mkdirSync(general, { recursive: true });
+      try {
+        mkdirSync(general, { recursive: true });
+      } catch {
+        // Sin permiso para crearla: la lista de proyectos sigue funcionando; el chat General fallará al abrirse.
+      }
       // `estado`: carpeta de la fábrica (worktrees, revisiones…); lo de dentro nunca es un proyecto.
       return { proyectos, general, estado: registro.factoryHome(env) };
     },
@@ -416,7 +459,7 @@ export function createFabricaApi({ repo, env: envBase = process.env, deps = null
       if (!Array.isArray(body.rutas) || body.rutas.length > 500) throw badRequest("«rutas» debe ser una lista (máx. 500).");
       const home = env.HOME || homedir();
       const existen = body.rutas.filter(
-        (ruta) => typeof ruta === "string" && isAbsolute(ruta) && dentroDe(home, resolve(ruta)) && existsSync(ruta) && statSync(ruta).isDirectory(),
+        (ruta) => typeof ruta === "string" && isAbsolute(ruta) && dentroDelHome(resolve(ruta), home) && esCarpeta(ruta),
       );
       return { existen };
     },
@@ -431,8 +474,13 @@ export function createFabricaApi({ repo, env: envBase = process.env, deps = null
         if (existsSync(ruta)) throw badRequest("Esa carpeta ya existe: desmarca «Crear carpeta nueva» para registrarla.");
         if (!existsSync(dirname(ruta))) throw badRequest(`No existe la carpeta donde se crearía: ${dirname(ruta)}.`);
         mkdirSync(ruta);
-        await gitInit(ruta, env);
-      } else if (!existsSync(ruta) || !statSync(ruta).isDirectory()) {
+        try {
+          await gitInit(ruta, env);
+        } catch (error) {
+          const motivo = error instanceof Error ? error.message.split("\n")[0] : String(error);
+          throw Object.assign(new Error(`La carpeta quedó creada pero falló git init (${motivo}). Desmarca «Crear carpeta nueva» para registrarla.`), { status: 500 });
+        }
+      } else if (!esCarpeta(ruta)) {
         throw badRequest("No existe esa carpeta. Marca «Crear carpeta nueva» si es un proyecto nuevo.");
       }
       let registrado;
@@ -440,7 +488,9 @@ export function createFabricaApi({ repo, env: envBase = process.env, deps = null
         registrado = entrada.registrarProyecto(ruta, { nombre: nombre || undefined, cliente: body.cliente === true }, env);
       } catch (error) {
         const mensaje = error instanceof Error ? error.message : String(error);
-        if (/^Ya hay un proyecto/.test(mensaje)) throw Object.assign(new Error(mensaje.split("\n")[0]), { status: 409 });
+        // La carpeta recién creada se queda (nunca se borra nada): el reintento es «registrar» con otro nombre.
+        const creada = body.crear === true ? " La carpeta ya quedó creada: desmarca «Crear carpeta nueva» y regístrala con otro nombre." : "";
+        if (/^Ya hay un proyecto/.test(mensaje)) throw Object.assign(new Error(mensaje.split("\n")[0] + creada), { status: 409 });
         throw error;
       }
       const p = registrado.proyecto;

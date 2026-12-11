@@ -1457,3 +1457,34 @@ test("headless: una entrega con archivos fuera de alcance cuenta como intento fa
     ctx.cleanup();
   }
 });
+
+test("headless: si la limpieza de una entrega rechazada falla, el intento cuenta igual", async () => {
+  // Revisión gratis (11-12): si checkpoint o git fallan (git bloqueado, disco lleno),
+  // la excepción escapaba y la tarea volvía al bucle sin sumar intento.
+  const fuera = {
+    exitCode: 0,
+    output: "Listo",
+    effect: async (worktree: string) => {
+      await mkdir(join(worktree, "src"), { recursive: true });
+      await writeFile(join(worktree, "src/a.txt"), "hola\n");
+      await writeFile(join(worktree, "otro.txt"), "fuera\n");
+    },
+  };
+  const opencode = new FakeAdapter([fuera], { id: "opencode", family: "other" });
+  const ctx = setup({}, { opencode });
+  try {
+    const { task } = await ctx.orchestrator.enqueue({ ...hard, role: "impl_repetitive", difficulty: "easy", runtimePreference: ["opencode:free:*"] });
+    const orchestrator = ctx.orchestrator as unknown as { checkpoint: () => Promise<never> };
+    orchestrator.checkpoint = async () => {
+      throw new Error("disco lleno");
+    };
+    const result = await ctx.orchestrator.runHeadless("opencode", { maxAttempts: 1 });
+    assert.equal(result.status, "blocked");
+    assert.equal((await ctx.store.getTask(task.id))?.attempts, 1);
+    assert.equal(await ctx.store.activeClaim(task.id), null);
+    const fallo = (await ctx.store.listEvents(task.id)).find((e) => e.kind === "headless_failed");
+    assert.match(String((fallo?.detail as { cleanupError?: string })?.cleanupError), /disco lleno/);
+  } finally {
+    ctx.cleanup();
+  }
+});

@@ -68,7 +68,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
     return candidatos.filter((e) => vivas.has(e.key));
   }, [candidatos, existentes.data]);
   const all = useMemo(() => [...catalog.entradas, ...otros], [catalog.entradas, otros]);
-  const project = findEntry(all, stored) ?? null;
+  const found = findEntry(all, stored) ?? null;
 
   const fallback = useMemo(() => {
     const conActividad = (list: ProjectEntry[]) =>
@@ -77,12 +77,13 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
   }, [catalog]);
 
   const ready = !opencode.isLoading && !registro.isLoading;
+  // Si lo guardado no aparece (API de la fábrica caída o lenta), se muestra el más reciente
+  // sin guardarlo: cuando el registro responde, vuelve la elección del dueño.
+  const project = found ?? (ready ? fallback : null);
   useEffect(() => {
-    if (!ready) return;
-    // Valor viejo (id de OpenCode) → ruta; si ya no existe, el más reciente.
-    if (project && project.key !== stored) setStored(project.key);
-    else if (!project && fallback) setStored(fallback.key);
-  }, [ready, project, stored, fallback]);
+    // Valor viejo (id de OpenCode) → ruta.
+    if (found && found.key !== stored) setStored(found.key);
+  }, [found, stored]);
 
   const selectProject = (key: string) => {
     setStored(key);

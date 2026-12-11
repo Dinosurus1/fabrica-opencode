@@ -2320,7 +2320,7 @@ export function SessionsPage() {
               </span>
             </div>
             <p className="text-[10px] text-faint">
-              Carpeta: <span className="font-mono">{shortPath(newChat.directory || directory) || "location por defecto"}</span>
+              Carpeta: <span className="font-mono">{newChat.directory || directory ? shortPath(newChat.directory || directory) : "la del servidor"}</span>
             </p>
             {createChat.isError ? (
               <div className="rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-[11px] text-danger">

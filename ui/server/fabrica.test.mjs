@@ -1,6 +1,6 @@
 // Pruebas de la API de la fábrica con store y módulos falsos (sin PostgreSQL).
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -278,7 +278,11 @@ test("proyectos desde el panel: registra o crea solo dentro del home y fuera del
   mkdirSync(join(home, "Projects", "existente"), { recursive: true });
   mkdirSync(estado, { recursive: true });
   assert.equal(rutaProyectoPanel("~/Projects/x", home, estado), join(home, "Projects", "x"));
-  for (const mala of ["", "relativa/x", "/etc", home, "~", `${home}/../otro`, join(estado, "worktrees", "a"), 7]) {
+  // Un enlace dentro del home que apunta fuera no saca la carpeta (ni el git init) del home.
+  const fuera = join(dir, "disco-externo");
+  mkdirSync(fuera, { recursive: true });
+  symlinkSync(fuera, join(home, "enlace"));
+  for (const mala of ["", "relativa/x", "/etc", home, "~", `${home}/../otro`, join(estado, "worktrees", "a"), "~/enlace/x", "~/enlace", 7]) {
     assert.throws(() => rutaProyectoPanel(mala, home, estado), (e) => e.status === 400, String(mala));
   }
 
@@ -313,10 +317,10 @@ test("proyectos desde el panel: registra o crea solo dentro del home y fuera del
     assert.equal(lista.estado, estado);
     const carpetas = await fetch(url.replace("/proyectos", "/carpetas"), {
       method: "POST",
-      body: JSON.stringify({ rutas: [join(home, "Projects", "existente"), join(home, "Projects", "movida"), "/etc", "relativa", 3] }),
+      body: JSON.stringify({ rutas: [join(home, "Projects", "existente"), join(home, "Projects", "movida"), join(home, "enlace"), "/etc", "relativa", 3] }),
       headers: { "content-type": "application/json" },
     });
-    assert.deepEqual((await carpetas.json()).existen, [join(home, "Projects", "existente")], "solo existentes y dentro del home");
+    assert.deepEqual((await carpetas.json()).existen, [join(home, "Projects", "existente")], "solo existentes y dentro del home (también con los enlaces resueltos)");
     assert.ok(existsSync(lista.general), "la carpeta General se crea si falta");
 
     assert.equal((await enviar({ ruta: "~/Projects/no-existe" })).status, 400, "registrar exige carpeta existente");

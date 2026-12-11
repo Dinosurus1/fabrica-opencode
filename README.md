@@ -157,6 +157,11 @@ contraseñas) viven fuera del repositorio.
 Resumen para quien ya tiene OpenCode y PostgreSQL funcionando. El detalle, las
 alternativas y los pasos opcionales están en [Instalación](#instalación).
 
+¿Prefieres que la monte tu agente (Claude Code, Codex, Antigravity, OpenCode)?
+Pídele que siga [INSTALAR-CON-TU-AGENTE.md](INSTALAR-CON-TU-AGENTE.md): detecta
+el sistema (Linux, macOS o Windows con WSL2), instala, verifica cada paso y
+registra tus proyectos contigo.
+
 ```bash
 # 1. Clonar sobre la configuración de OpenCode (haz backup si ya existe)
 mv ~/.config/opencode ~/.config/opencode.backup   # solo si existe

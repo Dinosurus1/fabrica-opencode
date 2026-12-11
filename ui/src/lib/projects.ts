@@ -27,8 +27,9 @@ export interface ProjectCatalog {
   otros: ProjectEntry[];
 }
 
-/** Quita la barra final (`/` o `\`) salvo en la raíz. */
+/** Quita la barra final (`/` o `\`) salvo en la raíz (`/` o `C:\`). */
 export function normalizePath(path: string): string {
+  if (/^[A-Za-z]:[\\/]*$/.test(path)) return `${path.slice(0, 2)}\\`;
   return path.length > 1 ? path.replace(/[\\/]+$/, "") || path : path;
 }
 

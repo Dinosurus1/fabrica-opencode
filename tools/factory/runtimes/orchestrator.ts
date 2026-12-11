@@ -1663,22 +1663,32 @@ export class Orchestrator {
     reason: string,
     maxAttempts: number | undefined,
   ): Promise<Record<string, unknown>> {
-    const rescued = await this.checkpoint(task.id, `entrega rechazada: ${tail(reason, 200)}`, { auto: true });
-    const pending = (await git(worktree, ["status", "--porcelain", "-z", "--untracked-files=all", "--no-renames"]))
-      .split("\0")
-      .filter((entry) => entry.length > 3)
-      .map((entry) => entry.slice(3));
-    const outside = this.outsideAllowed(task, pending);
-    const tracked = new Set(lines(await git(worktree, ["ls-tree", "-r", "--name-only", "HEAD", "--", ...outside])));
-    for (const file of outside) {
-      if (tracked.has(file)) await git(worktree, ["checkout", "HEAD", "--", file]);
-      else await rm(join(worktree, file), { recursive: true, force: true });
+    // La limpieza es lo mejor posible: si falla (git bloqueado, disco lleno), el intento cuenta igual;
+    // si no, la tarea se queda reclamada y el servicio la repite sin fin.
+    let checkpoint: string | null = null;
+    const removed: string[] = [];
+    let cleanupError: string | null = null;
+    try {
+      checkpoint = (await this.checkpoint(task.id, `entrega rechazada: ${tail(reason, 200)}`, { auto: true })).sha;
+      const pending = (await git(worktree, ["status", "--porcelain", "-z", "--untracked-files=all", "--no-renames"]))
+        .split("\0")
+        .filter((entry) => entry.length > 3)
+        .map((entry) => entry.slice(3));
+      const outside = this.outsideAllowed(task, pending);
+      const tracked = new Set(lines(await git(worktree, ["ls-tree", "-r", "--name-only", "HEAD", "--", ...outside])));
+      for (const file of outside) {
+        if (tracked.has(file)) await git(worktree, ["checkout", "HEAD", "--", file]);
+        else await rm(join(worktree, file), { recursive: true, force: true });
+        removed.push(file);
+      }
+    } catch (error) {
+      cleanupError = tail(error instanceof Error ? error.message : String(error), 500);
     }
     await this.store.addEvent({
       taskId: task.id,
       runtime,
       kind: "headless_failed",
-      detail: { reason: tail(reason, 2_000), checkpoint: rescued.sha, removed: outside },
+      detail: { reason: tail(reason, 2_000), checkpoint, removed, ...(cleanupError ? { cleanupError } : {}) },
     });
     const attempts = task.attempts + 1;
     const blocked = attempts >= (maxAttempts ?? Number.POSITIVE_INFINITY);

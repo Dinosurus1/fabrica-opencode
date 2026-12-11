@@ -3,7 +3,14 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Herramientas de desarrollo del repositorio (lint). Las dependencias de ejecución viven en plugins/factory y ui/.",
+  "description": "Fábrica de software para agentes de IA. La CLI (`factory`, `fabrica`) se instala con `npm link` desde la raíz; las dependencias de ejecución viven en plugins/factory y ui/.",
+  "bin": {
+    "factory": "scripts/factory.mjs",
+    "fabrica": "scripts/fabrica.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "lint": "biome lint .",
     "lint:fix": "biome lint --write ."

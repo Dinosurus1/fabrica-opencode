@@ -42,6 +42,7 @@ import {
   subscribePg,
 } from "./service-cli.js";
 import { createPgRtStore, type PgPoolLike, type RtStore } from "./store.js";
+import { type FreeCatalogRow, liveOpencodeModels, mergeFreeModels } from "./opencode-models.js";
 import { RUNTIME_IDS, TASK_ROLES, type Difficulty, type RtTaskStatus, type RuntimeId, type TaskRole } from "./types.js";
 
 
@@ -371,20 +372,27 @@ export async function installPullTemplates(project: string, templatesDir = join(
 }
 
 async function freeModels(pool: PgPoolLike): Promise<string[]> {
+  let catalog: FreeCatalogRow[];
   try {
-    const { rows } = await pool.query<{ ref: string }>(
-      `SELECT provider_id || '/' || model_id AS ref FROM factory_models
-       WHERE pricing_kind = 'free' AND enabled AND authorized AND NOT prohibited
-         AND status IS DISTINCT FROM 'missing'
-         AND COALESCE((capabilities->>'tools')::boolean, true)
-       ORDER BY provider_id, model_id`,
+    const { rows } = await pool.query<FreeCatalogRow>(
+      `SELECT provider_id || '/' || model_id AS ref,
+              (pricing_kind = 'free' AND enabled AND authorized AND NOT prohibited
+               AND COALESCE((capabilities->>'tools')::boolean, true)) AS usable,
+              (status IS NOT DISTINCT FROM 'missing') AS missing
+         FROM factory_models
+        WHERE pricing_kind = 'free' OR (provider_id = 'opencode' AND model_id LIKE '%-free')
+        ORDER BY provider_id, model_id`,
     );
-    // Primero los de familia conocida: una familia `other` no acredita independencia.
-    const known = (ref: string) => (modelFamily(ref) === "other" ? 1 : 0);
-    return rows.map((row) => row.ref).sort((a, b) => known(a) - known(b));
+    catalog = rows;
   } catch {
+    // Sin catálogo no se sabe qué prohibió el dueño: ningún gratuito (fail-closed).
     return [];
   }
+  // Cruce con lo que el worker de OpenCode ve hoy: el catálogo de la base de la cola no se sincroniza solo.
+  const refs = mergeFreeModels(catalog, await liveOpencodeModels());
+  // Primero los de familia conocida: una familia `other` no acredita independencia.
+  const known = (ref: string) => (modelFamily(ref) === "other" ? 1 : 0);
+  return refs.sort((a, b) => known(a) - known(b));
 }
 
 interface ServicioContext {

@@ -1,12 +1,6 @@
 #!/usr/bin/env bash
-# CLI de la cola multi-runtime (OpenCode · Claude Code · Codex).
-# Compila tools/factory a plugins/factory/.cli-build si falta o está desactualizada.
-# Las rutas se resuelven desde este script: funciona igual en el clon y en ~/.config/opencode.
+# CLI de la fábrica. El lanzador real es scripts/factory.mjs (Node, multiplataforma):
+# compila tools/factory si hace falta y ejecuta la CLI. Este envoltorio se conserva
+# para la unidad de systemd y para quien ya lo tiene en el PATH.
 set -euo pipefail
-root="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
-plugin="$root/plugins/factory"
-entry="$plugin/.cli-build/tools/factory/runtimes/cli.js"
-if [[ ! -f "$entry" ]] || [[ -n "$(find "$root/tools/factory" -name '*.ts' -newer "$entry" -print -quit)" ]]; then
-  "$plugin/node_modules/.bin/tsc" -p "$plugin/tsconfig.cli.json" >&2
-fi
-exec node "$entry" "$@"
+exec node "$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)/factory.mjs" "$@"

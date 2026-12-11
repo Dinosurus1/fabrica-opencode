@@ -1041,10 +1041,7 @@ async function menuAgentes(
   }
 }
 
-/**
- * Resuelve un comando de entrada; devuelve null si no lo es (lo atiende la CLI
- * de la cola). `contracts` es el directorio de contratos de la fábrica.
- */
+/** Opciones de `factory registrar` (y del alta desde el panel). */
 export interface OpcionesRegistro {
   nombre?: string;
   slug?: string;
@@ -1102,6 +1099,10 @@ export function registrarProyecto(
   return { proyecto: p, archivo: guardarProyecto(p, env), nuevo };
 }
 
+/**
+ * Resuelve un comando de entrada; devuelve null si no lo es (lo atiende la CLI
+ * de la cola). `contracts` es el directorio de contratos de la fábrica.
+ */
 export async function mainEntrada(argv: string[], contracts: string | null = null, env: NodeJS.ProcessEnv = process.env): Promise<number | null> {
   const a = parseEntrada(argv);
   const cmd = a.pos[0];

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildProjectCatalog, findEntry, isTemporaryDirectory } from "./projects";
+import { buildProjectCatalog, findEntry, normalizePath, isTemporaryDirectory } from "./projects";
 import type { Project } from "./types";
 
 const oc = (id: string, canonical: string, active: number, vcs?: string): Project => ({ id, canonical, vcs, time: { active } });
@@ -54,5 +54,16 @@ describe("catálogo de proyectos del panel", () => {
     expect(isTemporaryDirectory("C:\\Users\\Ana\\AppData\\Local\\Temp\\x")).toBe(true);
     expect(isTemporaryDirectory("C:\\Users\\Ana\\proyectos\\web")).toBe(false);
     expect(isTemporaryDirectory("/home/u/Projects/tmpl")).toBe(false);
+  });
+});
+
+describe("normalizePath", () => {
+  it("quita la barra final salvo en la raíz, también en Windows", () => {
+    expect(normalizePath("/home/ana/app/")).toBe("/home/ana/app");
+    expect(normalizePath("/")).toBe("/");
+    expect(normalizePath("C:\\Users\\ana\\app\\")).toBe("C:\\Users\\ana\\app");
+    expect(normalizePath("C:\\")).toBe("C:\\");
+    expect(normalizePath("C:/")).toBe("C:\\");
+    expect(normalizePath("C:")).toBe("C:\\");
   });
 });

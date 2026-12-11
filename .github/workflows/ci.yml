@@ -58,3 +58,33 @@ jobs:
       - run: npm ci
       - name: Tipos, Vitest y build
         run: npm run check
+
+  portabilidad:
+    # Informativo mientras dura el soporte de macOS y Windows (fases 1–3 del plan):
+    # dice qué rompe en cada sistema sin bloquear el CI de Linux.
+    name: portabilidad (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: Dependencias del plugin
+        run: npm ci
+        working-directory: plugins/factory
+      - name: Tipos (plugin + tools/factory)
+        run: npx --no-install tsc -p tsconfig.json
+        working-directory: plugins/factory
+      - name: Lanzador multiplataforma (compila y ejecuta la CLI)
+        run: node scripts/factory.mjs help
+      - name: Consola (tipos, Vitest, servidor y build)
+        run: npm ci && npm run check
+        working-directory: ui
+      - name: Pruebas del plugin (se esperan fallos en Windows hasta la fase 2)
+        run: npm test
+        working-directory: plugins/factory
