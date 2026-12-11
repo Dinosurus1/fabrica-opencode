@@ -1,4 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
+import { isChunkLoadError } from "../lib/lazyPage";
 import { Button } from "./ui";
 
 interface Props {
@@ -31,14 +32,24 @@ export class ErrorBoundary extends Component<Props, State> {
 
   render() {
     if (!this.state.error) return this.props.children;
+    // Trozo de una compilación anterior: React.lazy guarda el fallo, solo recargar lo arregla.
+    const staleBuild = isChunkLoadError(this.state.error);
     return (
       <div className="surface border-danger/30 px-5 py-6">
-        <h2 className="text-sm font-semibold text-danger">La vista ha fallado</h2>
+        <h2 className="text-sm font-semibold text-danger">
+          {staleBuild ? "Hay una versión nueva de la consola" : "La vista ha fallado"}
+        </h2>
         <p className="mt-1 break-words text-xs leading-5 text-muted">
-          {this.state.error.message || "Error inesperado de la interfaz."}
+          {staleBuild
+            ? "Esta ventana se abrió con la compilación anterior. Recarga para usar la nueva."
+            : this.state.error.message || "Error inesperado de la interfaz."}
         </p>
         <div className="mt-4 flex flex-wrap gap-2">
-          <Button onClick={() => this.setState({ error: null })}>Reintentar</Button>
+          <Button
+            onClick={() => (staleBuild ? window.location.reload() : this.setState({ error: null }))}
+          >
+            Reintentar
+          </Button>
           <Button variant="ghost" onClick={() => window.location.reload()}>
             Recargar consola
           </Button>

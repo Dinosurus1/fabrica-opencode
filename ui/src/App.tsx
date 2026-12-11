@@ -1,38 +1,39 @@
-import { lazy, Suspense, type ReactNode } from "react";
+import { Suspense, type ReactNode } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
 import { Layout } from "./components/Layout";
+import { lazyPage } from "./lib/lazyPage";
 
-const OverviewPage = lazy(() =>
+const OverviewPage = lazyPage(() =>
   import("./pages/Overview").then((module) => ({ default: module.OverviewPage })),
 );
-const FabricaPage = lazy(() =>
+const FabricaPage = lazyPage(() =>
   import("./pages/Fabrica").then((module) => ({ default: module.FabricaPage })),
 );
-const SessionsPage = lazy(() =>
+const SessionsPage = lazyPage(() =>
   import("./pages/Sessions").then((module) => ({ default: module.SessionsPage })),
 );
-const WorkPage = lazy(() =>
+const WorkPage = lazyPage(() =>
   import("./pages/Work").then((module) => ({ default: module.WorkPage })),
 );
-const AgentsPage = lazy(() =>
+const AgentsPage = lazyPage(() =>
   import("./pages/Agents").then((module) => ({ default: module.AgentsPage })),
 );
-const ModelsPage = lazy(() =>
+const ModelsPage = lazyPage(() =>
   import("./pages/Models").then((module) => ({ default: module.ModelsPage })),
 );
-const MemoryPage = lazy(() =>
+const MemoryPage = lazyPage(() =>
   import("./pages/Memory").then((module) => ({ default: module.MemoryPage })),
 );
-const ProjectsPage = lazy(() =>
+const ProjectsPage = lazyPage(() =>
   import("./pages/Projects").then((module) => ({ default: module.ProjectsPage })),
 );
-const SkillsPage = lazy(() =>
+const SkillsPage = lazyPage(() =>
   import("./pages/Skills").then((module) => ({ default: module.SkillsPage })),
 );
-const AnalyticsPage = lazy(() =>
+const AnalyticsPage = lazyPage(() =>
   import("./pages/Analytics").then((module) => ({ default: module.AnalyticsPage })),
 );
-const SettingsPage = lazy(() =>
+const SettingsPage = lazyPage(() =>
   import("./pages/Settings").then((module) => ({ default: module.SettingsPage })),
 );
 

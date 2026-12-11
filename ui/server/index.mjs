@@ -306,7 +306,15 @@ function serveStatic(req, res) {
     candidate === dist || candidate.startsWith(`${dist}${sep}`)
       ? candidate
       : join(dist, "index.html");
-  const file = existsSync(safe) && statSync(safe).isFile() ? safe : join(dist, "index.html");
+  const exists = existsSync(safe) && statSync(safe).isFile();
+  // Un trozo con hash que ya no existe (página abierta con una compilación anterior) es un 404:
+  // devolver index.html daba «text/html is not a valid JavaScript MIME type» y el service worker
+  // podía guardarlo como si fuera el script.
+  if (!exists && requested.startsWith("/assets/")) {
+    sendText(res, 404, "No existe en esta versión de la consola.", { "cache-control": "no-store" });
+    return;
+  }
+  const file = exists ? safe : join(dist, "index.html");
 
   if (!existsSync(file)) {
     sendText(res, 503, "La consola no está compilada. Ejecuta `npm run build` en ui/.");

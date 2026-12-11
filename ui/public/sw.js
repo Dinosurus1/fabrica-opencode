@@ -1,6 +1,7 @@
 /* Service worker mínimo: shell offline y caché de estáticos.
    No cachea /api ni /auth; las respuestas de sesión siempre van a la red. */
-const VERSION = "factory-console-v1";
+// v2: purga cachés que guardaron index.html en lugar de un trozo de /assets/ (11-12).
+const VERSION = "factory-console-v2";
 const SHELL = ["/", "/offline.html", "/manifest.webmanifest", "/icons/icon-192.png", "/icons/icon-512.png"];
 
 self.addEventListener("install", (event) => {
@@ -42,7 +43,10 @@ self.addEventListener("fetch", (event) => {
     caches.match(request).then((cached) => {
       const network = fetch(request)
         .then((response) => {
-          if (response.ok) {
+          const htmlInsteadOfAsset =
+            url.pathname.startsWith("/assets/") &&
+            (response.headers.get("content-type") ?? "").includes("text/html");
+          if (response.ok && !htmlInsteadOfAsset) {
             const copy = response.clone();
             caches.open(VERSION).then((cache) => cache.put(request, copy)).catch(() => {});
           }
